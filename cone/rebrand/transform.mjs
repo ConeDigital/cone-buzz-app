@@ -374,7 +374,9 @@ function readKeeps() {
 
 function readWord() {
   const w = fs.readFileSync(path.join(HERE, "word"), "utf8").trim();
-  if (!/^[A-Z][A-Za-z]+$/.test(w)) throw new Error(`word: '${w}' is not a capitalised word`);
+  // One or two capitalised words ("Cone AI", cone-buzz-infra Slice 67): the
+  // product's name, never a path or an identifier — runtime names stay in keep.tsv.
+  if (!/^[A-Z][A-Za-z]+( [A-Z][A-Za-z]+)?$/.test(w)) throw new Error(`word: '${w}' is not one or two capitalised words`);
   return w;
 }
 
