@@ -179,5 +179,21 @@ if out="$( cd "$tmp" && cone/rebrand.sh bundle-scan 2>&1 )" && grep -qF "1 of th
 else echo "FAIL kept runtime name in the bundle: $out"; fail=$((fail + 1)); fi
 drop "$tmp"
 
+# 17. a path to the bundle takes the bundle's name, the About panel the word
+# (cone-buzz-infra Slice 67, review of cone-buzz-app#15): applied for real.
+tmp="$(snapshot)"; status=0
+out="$( cd "$tmp" && cone/rebrand.sh apply 2>&1 )" || status=$?
+word="$(tr -d '\n' < cone/rebrand/word)"; bundle="$(node -p 'require("./cone/tauri.cone.conf.json").productName')"
+if [[ "$status" == 0 ]] && grep -qF "$bundle.app/Contents/Resources/bin/buzz" "$tmp/src-tauri/src/main.rs" \
+   && ! grep -rqF "$word.app" "$tmp/src-tauri/src" "$tmp/docs/buzz-help.md" \
+   && grep -qF "context.package_info_mut().name = \"$word\".into();" "$tmp/src-tauri/src/lib.rs"; then
+  echo "ok   bundle paths say $bundle.app, the About panel's name is $word"; pass=$((pass + 1))
+else echo "FAIL bundle paths or the About name after apply (exit $status): $(tail -3 <<<"$out")"; fail=$((fail + 1)); fi
+drop "$tmp"
+
+# 18. the bundle's name must stay one word: a path to it is written with it
+p18() { sed_i 's/"productName": "Cone"/"productName": "Cone AI"/' cone/tauri.cone.conf.json; }
+case_ "bundle name not one word" "productName" "is not a capitalised word" p18
+
 echo "rebrand-test: $pass passed, $fail failed"
 (( fail == 0 ))
