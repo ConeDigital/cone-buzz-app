@@ -45,8 +45,11 @@ The policy is published and signed by `cone-buzz-infra`'s
 `scripts/desktop-plugin-publish.sh` on the owner's Mac (the key is in his
 keychain, nowhere else); this fork only compiles the URL and the public
 key in. A new signer is a new release. The product name the app shows is
-"Cone AI" (`rebrand/word`, `Info.plist`); the bundle stays `Cone.app`,
-because the macOS updater keeps an installed bundle's folder name.
+"Cone AI" (`rebrand/word`, `Info.plist`; the About panel through a
+`lines.tsv` row that sets Tauri's `package_info().name` to the word, macOS
+only); the bundle stays `Cone.app`, because the macOS updater keeps an
+installed bundle's folder name — so the word rule writes a path to the
+bundle (`Buzz.app/…`) with `productName`, which must stay one word.
 
 ## Build locally (unsigned)
 
@@ -136,7 +139,7 @@ or embeds with `include_str!`. `node cone/rebrand/transform.mjs scope` lists it.
 |----------|------|
 | `strings.tsv` | path and the exact count of the word in its string text. Written by `cone/rebrand.sh measure` |
 | `keep.tsv` | text whose `Buzz` is a name another program reads (relay headers, the relay's NIP-11 name, the huddle marker, harness homes on disk, `TERM_PROGRAM`, the phone app's name): left alone, and its count must hold |
-| `lines.tsv` | exact text replacements: the share card's mark and its "BUZZ AGENT"; the default accent `iris` (purple); the welcome screen in Cone's colours — the logo's purple-red-orange gradient, white lettering, white and peach marks, the onboarding cards' tint |
+| `lines.tsv` | exact text replacements (`@WORD@` in the new text is the word): the macOS About panel's name; the share card's mark and its "BUZZ AGENT"; the default accent `iris` (purple); the welcome screen in Cone's colours — the logo's purple-red-orange gradient, white lettering, white and peach marks, the onboarding cards' tint |
 | `replacements.tsv` | whole files from `rebrand/files/`, each pinned to the upstream file's SHA-256 (the wordmark, marks, the QR icon); `make-rebrand-assets.py` renders the PNGs |
 | `exceptions.tsv` | residue-scan hits that stay, each with a reason |
 

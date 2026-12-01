@@ -11,11 +11,15 @@
 // comments, URLs and every lower-case `buzz` are never touched. Driven by
 // cone/rebrand.sh; the manifests live beside this file:
 //
-//   word              the replacement word, one line
+//   word              the replacement word, one line (one or two capitalised
+//                     words). A hit followed by `.app` is the macOS bundle's
+//                     name instead: tauri.cone.conf.json's productName, which
+//                     the bundle keeps (cone-buzz-infra ADR-519 point 5)
 //   strings.tsv       path<TAB>count — the exact number of word hits in the
 //                     file's string text after blocks and lines are applied
 //   lines.tsv         path<TAB>old<TAB>new[<TAB>count] — old/new as JSON
-//                     strings; old must occur exactly `count` (default 1) times
+//                     strings; old must occur exactly `count` (default 1) times;
+//                     @WORD@ in new is the word
 //   keep.tsv          path<TAB>text<TAB>count<TAB>reason — a string (JSON)
 //                     whose `Buzz` is a runtime name, not a brand: it occurs
 //                     exactly `count` times in the file's string text and the
@@ -372,6 +376,13 @@ function readKeeps() {
   return byPath;
 }
 
+// The macOS bundle's name: productName in tauri.cone.conf.json, one word.
+function readBundleName() {
+  const name = JSON.parse(fs.readFileSync(path.join(HERE, "..", "tauri.cone.conf.json"), "utf8")).productName;
+  if (typeof name !== "string" || !/^[A-Z][A-Za-z]+$/.test(name)) throw new Error(`productName: '${name}' is not a capitalised word`);
+  return name;
+}
+
 function readWord() {
   const w = fs.readFileSync(path.join(HERE, "word"), "utf8").trim();
   // One or two capitalised words ("Cone AI", cone-buzz-infra Slice 67): the
@@ -415,13 +426,14 @@ function applyPrefix() { applyAll(true); }
 
 function applyAll(prefixOnly) {
   const word = readWord();
+  const bundle = readBundleName();
   const failures = [];
   // 1. lines
   for (const cells of readTsv("lines.tsv", 3)) {
     const [rel, oldJson, newJson, countStr] = cells;
     const want = countStr ? Number(countStr) : 1;
     const old = JSON.parse(oldJson);
-    const neu = JSON.parse(newJson);
+    const neu = JSON.parse(newJson).split("@WORD@").join(word);
     const file = path.join(ROOT, rel);
     if (rel.endsWith(".rs") && neu.includes('"#')) { failures.push(`${rel}: line replacement contains '"#', which ends a Rust r#"…"# raw string`); continue; }
     if (!fs.existsSync(file)) { failures.push(`${rel}: missing (lines.tsv)`); continue; }
@@ -453,8 +465,15 @@ function applyAll(prefixOnly) {
     if (hits.length > 0) {
       let out = "";
       let last = 0;
-      for (const h of hits) { out += content.slice(last, h) + word; last = h + WORD.length; }
-      fs.writeFileSync(file, out + content.slice(last));
+      // `Buzz.app` is the bundle on disk: it takes the bundle's name, which
+      // a two-word product name would not be (`Cone AI.app` does not exist).
+      for (const h of hits) { out += content.slice(last, h) + (content.startsWith(".app", h + WORD.length) ? bundle : word); last = h + WORD.length; }
+      out += content.slice(last);
+      if (word !== bundle && out.includes(`${word}.app`) && !content.includes(`${word}.app`)) {
+        failures.push(`${rel}: the word rule wrote '${word}.app', which names no bundle (the bundle is ${bundle}.app)`);
+        continue;
+      }
+      fs.writeFileSync(file, out);
     }
   }
   for (const rel of expected.keys()) {
