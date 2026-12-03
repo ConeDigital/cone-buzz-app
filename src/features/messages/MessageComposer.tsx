@@ -5,8 +5,12 @@ import { ComposerForward, useComposerForward } from "./ComposerForward";
 import { draftEditorId, traceDraft } from "../../shared/draft-diagnostics";
 import {
   soloModelPicksKey,
+  confirmedSoloModelPicks,
   parseSoloModelPicks,
   readSoloModelPicks,
+  dropSoloModelPicks,
+  rememberSoloModelPicks,
+  type SavedSoloModelPicks,
   updateSoloModelPicks,
 } from "./solo-model-picks";
 import { subscribeModelPicks } from "./solo-model-picks-storage";
@@ -1078,13 +1082,31 @@ function Composer({
   const stickyPicks = !!ownSoloConversation;
   const stickyPicksKey =
     submission?.modelPicksKey ?? soloModelPicksKey(channelId);
+  // A remount reuses the picks another composer confirmed, so Send needs no
+  // read. New chat keeps its loading gate: its settings, outside this
+  // composer, stay editable until it starts.
+  const reusePicks = stickyPicks && !submission;
+  const [mountedPicks] = useState(() =>
+    reusePicks ? confirmedSoloModelPicks(scope, stickyPicksKey) : undefined,
+  );
   const [picksSnapshot, setPicksSnapshot] = useState<{
     picks: DraftPicks;
     revision: string | null | undefined;
-  }>({ picks: {}, revision: stickyPicks ? undefined : null });
+  }>(() =>
+    mountedPicks
+      ? {
+          picks: parseSoloModelPicks(mountedPicks.revision),
+          revision: mountedPicks.version,
+        }
+      : { picks: {}, revision: stickyPicks ? undefined : null },
+  );
   const [pickReadFailed, setPickReadFailed] = useState(false);
-  const [picksLoaded, setPicksLoaded] = useState(!stickyPicks);
-  const [pickReadPending, setPickReadPending] = useState(stickyPicks);
+  const [picksLoaded, setPicksLoaded] = useState(
+    !stickyPicks || !!mountedPicks,
+  );
+  const [pickReadPending, setPickReadPending] = useState(
+    stickyPicks && !mountedPicks,
+  );
   const committedPicks = useRef(picksSnapshot);
   const awaitingPickCommit = useRef<typeof picksSnapshot | undefined>(
     undefined,
@@ -1096,10 +1118,12 @@ function Composer({
   }, [picksSnapshot]);
   const { picks } = picksSnapshot;
   const picksRevision = useRef(picksSnapshot.revision);
+  const latestPicks = useRef(picksSnapshot);
   const setPicks = useCallback((next: DraftPicks, acknowledgeSave = false) => {
     const snapshot = { picks: next, revision: picksRevision.current };
     if (acknowledgeSave || awaitingPickCommit.current)
       awaitingPickCommit.current = snapshot;
+    latestPicks.current = snapshot;
     setPicksSnapshot(snapshot);
   }, []);
   const unsavedDraft = useRef(false);
@@ -1112,45 +1136,91 @@ function Composer({
   const pendingPickSaves = useRef(0);
   const [pickStorageFailed, setPickStorageFailed] = useState(false);
   const pickReadRequest = useRef(0);
-  const refreshPicks = useCallback(async () => {
-    const request = ++pickReadRequest.current;
-    picksRevision.current = undefined;
-    setPickReadPending(true);
-    try {
-      const { revision, version } = await readSoloModelPicks(
-        scope,
-        stickyPicksKey,
-      );
-      if (!live.current || request !== pickReadRequest.current) return;
+  // A peer's change notification can arrive after its write commits, so a
+  // copy is unconfirmed until this mount reads. Send waits for the newest
+  // read in flight; from the first render, that is the mount's read, which
+  // its effect starts.
+  const [mountPickRead] = useState(() => {
+    let start: (read: Promise<void>) => void = () => {};
+    const read = new Promise<void>((resolve) => {
+      start = resolve;
+    });
+    return { read, start };
+  });
+  const pendingPickRead = useRef<Promise<void> | undefined>(
+    stickyPicks ? mountPickRead.read : undefined,
+  );
+  const applyPicks = useCallback(
+    ({ revision, version }: SavedSoloModelPicks) => {
+      const unchanged =
+        latestPicks.current.revision === version && !unsavedPicks.current.size;
       picksRevision.current = version;
-      const merged = { ...parseSoloModelPicks(revision) };
-      for (const [pubkey, { pick }] of unsavedPicks.current) {
-        if (pick) merged[pubkey] = pick;
-        else delete merged[pubkey];
+      if (!unchanged) {
+        const merged = { ...parseSoloModelPicks(revision) };
+        for (const [pubkey, { pick }] of unsavedPicks.current) {
+          if (pick) merged[pubkey] = pick;
+          else delete merged[pubkey];
+        }
+        setPicks(merged, true);
       }
-      setPicks(merged, true);
       setPickReadFailed(false);
       setPicksLoaded(true);
       setPickReadPending(false);
       setPickStorageFailed(
         [...unsavedPicks.current.values()].some((intent) => !intent.pending),
       );
-    } catch {
-      if (live.current && request === pickReadRequest.current) {
-        setPickReadFailed(true);
-        setPickReadPending(false);
+    },
+    [setPicks],
+  );
+  // `reuse`: start from confirmed picks and reread without holding Send. A
+  // change notification always holds Send until its reread.
+  const refreshPicks = useCallback(
+    (reuse = false) => {
+      const request = ++pickReadRequest.current;
+      const confirmed = reuse
+        ? confirmedSoloModelPicks(scope, stickyPicksKey)
+        : undefined;
+      const read = readSoloModelPicks(scope, stickyPicksKey);
+      const current = () => live.current && request === pickReadRequest.current;
+      if (confirmed) applyPicks(confirmed);
+      else {
+        picksRevision.current = undefined;
+        setPickReadPending(true);
       }
-    }
-  }, [scope, stickyPicksKey, setPicks]);
+      const settled = (async () => {
+        try {
+          const saved = await read;
+          if (!current()) return;
+          applyPicks(saved);
+          rememberSoloModelPicks(scope, stickyPicksKey, saved);
+        } catch {
+          if (current()) {
+            dropSoloModelPicks(scope, stickyPicksKey);
+            picksRevision.current = undefined;
+            setPickReadFailed(true);
+            setPickReadPending(false);
+          }
+        }
+      })();
+      pendingPickRead.current = settled;
+      mountPickRead.start(settled);
+      void settled.then(() => {
+        if (pendingPickRead.current === settled)
+          pendingPickRead.current = undefined;
+      });
+      return settled;
+    },
+    [scope, stickyPicksKey, applyPicks, mountPickRead],
+  );
   useEffect(() => {
     if (!stickyPicks) return;
     const stop = subscribeModelPicks(scope, () => void refreshPicks());
-    void refreshPicks();
+    void refreshPicks(reusePicks);
     return () => {
       stop();
       pickReadRequest.current++;
     };
-  }, [scope, stickyPicks, refreshPicks]);
+  }, [scope, stickyPicks, reusePicks, refreshPicks]);
   const changePicks = (
     next: DraftPicks,
     resetPubkeys: readonly string[] = [],
@@ -3408,6 +3478,70 @@ function Composer({
         return;
       }
     }
+    // Picks shown from a saved chat's copy wait for this mount's read. A newer
+    // version stops Send, so the user sees the new picks before they are sent.
+    // New chat never shows a copy; its rereads stay on the missing-revision guard.
+    const shownPicksVersion = committedPicks.current.revision;
+    if (
+      reusePicks &&
+      shownPicksVersion !== undefined &&
+      pendingPickRead.current
+    ) {
+      const wait = new AbortController();
+      sendAttempt.current = wait;
+      setSending(true);
+      setError(undefined);
+      // Loading a saved draft or a retirement can replace the draft meanwhile.
+      const clicked = valueRef.current;
+      const files = () =>
+        attachments.store
+          .snapshot()
+          .map((item) => item.id)
+          .join();
+      const clickedFiles = files();
+      try {
+        // A change notification replaces the read; wait for its replacement.
+        for (
+          let read: Promise<void> | undefined = pendingPickRead.current;
+          read;
+        ) {
+          await Promise.race([
+            read,
+            new Promise<void>((resolve) => {
+              wait.signal.addEventListener("abort", () => resolve(), {
+                once: true,
+              });
+            }),
+          ]);
+          if (wait.signal.aborted) break;
+          read =
+            pendingPickRead.current === read
+              ? undefined
+              : pendingPickRead.current;
+        }
+      } finally {
+        if (sendAttempt.current === wait) {
+          sendAttempt.current = null;
+          if (live.current) setSending(false);
+        }
+      }
+      if (wait.signal.aborted || !live.current || !permitted.current) return;
+      if (valueRef.current !== clicked || files() !== clickedFiles) {
+        setError(
+          "The message changed while it waited. Check it and send again.",
+        );
+        return;
+      }
+      if (
+        picksRevision.current !== undefined &&
+        picksRevision.current !== shownPicksVersion
+      ) {
+        setError(
+          "Saved model and effort choices changed. Check them and send again.",
+        );
+        return;
+      }
+    }
     const recipientsNow = sendRecipients();
     if (needsRecipient && !recipientsNow.length) {
       setError(recipientHint);
@@ -4507,6 +4641,7 @@ function Composer({
                 session={host}
                 state={forwarded}
                 scope={scope}
+                disabled={editingDisabled}
                 onRemove={() => {
                   saveDraft({ ...valueRef.current, forward: null });
                   setError(undefined);
