@@ -511,6 +511,11 @@ Keyring.
 
 ### Notifications aren't appearing (macOS)
 
+An enabled plugin can supply a number for the Dock badge. The plugin's
+description explains what the number counts. When no plugin supplies a positive
+count, the Dock shows a dot if you have unread activity. Buzz still owns badge
+permission.
+
 Buzz shows the system permission prompt the first time you are in the app with
 a community and the Buzz window is in front. It asks this way only once on a
 Mac. Alerts that arrive while the prompt is up appear if you allow within a
