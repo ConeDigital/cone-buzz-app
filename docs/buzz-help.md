@@ -248,6 +248,9 @@ if that desktop app is up and running.
   optionally instructions. A remote harness such as Builderlab needs no setup
   on this computer. Local harnesses need their sign-in or API key in
   **Settings → Agent setup → Harness defaults**.
+- **Workspace lookup.** An agent running in Buzz Desktop can find the workspace
+  you filed the current conversation in and list the conversations it can read
+  in one of your workspaces. Ask from a chat with your local agent.
 - **Claude Code** runs from Buzz's own copy, which Buzz downloads, checks and
   updates on macOS, Windows and Linux. Windows needs nothing installed beyond
   Buzz: no Git for Windows or bash.
