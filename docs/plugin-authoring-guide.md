@@ -157,6 +157,19 @@ reader, reporting each change. Without that control a floating aside stays
 closed. `onAsideFloatingChange` tells you whether it floats, for example to
 close it after a pick. Messages under the overlay are not marked read.
 
+Check `ctx.conversation.workspaceSlots?.replyHold === true` before passing
+`replyHold` to `ui.Workspace`. Use it while your page confirms that `target` is
+still the right destination, for example after opening from a saved copy. The
+workspace shows as usual and its composers take typing, but nothing in it
+sends until you clear the hold: no messages, no Send to channel and no typing
+indicator. Files and voice notes also wait for the release. Clear it once you confirm the target, with the
+confirmed `target` in the same render if it changed. Text typed in the main
+composer while held belongs to the workspace `id`, not to a conversation. On
+release, the host adds it to the confirmed target's draft, after any saved
+text. If you never release, it stays with that `id` only, so give each task
+or page its own `id`. On an older host, wait to mount the workspace until you
+confirm the target.
+
 For `ctx.agents.ui.Transcript`, give each turn a unique `turnId` that stays the same across reads. Return a new turn when it changes. Leave previously returned turns and their items untouched.
 
 A contributed page can opt into handling **Reload Buzz** (`⌘R` / `Ctrl+R`, or the user's rebound shortcut) while it is the visible, uncovered page by registering a synchronous handler on its `navigation` prop inside an effect (check `navigation?.onReload` for older hosts): `useEffect(() => navigation?.onReload?.(() => { refresh(); return true; }), [navigation])`. Return `true` synchronously to consume the reload and handle async refresh work yourself; return `false` to fall back to Buzz's ordinary community reload. The handler unregisters automatically when the page navigates away, its plugin disables or reloads, or its `navigation.forSession(...)` binding changes; still return the unregister function from `useEffect` cleanup. Pages covered by Settings, another modal, or a focused or covering companion panel stay suspended until uncovered (modeless dialogs leave the page eligible). **Reload Buzz and restart agents** (`⌘⇧R` / `Ctrl+Shift+R`) is unchanged.

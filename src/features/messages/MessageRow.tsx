@@ -122,6 +122,7 @@ import {
 } from "./MessageManagement";
 import { MessageActionBar } from "./MessageActionBar";
 import { useForwardMessage } from "./ForwardMessage";
+import { useReplyHold } from "./reply-hold";
 import {
   FlagIcon,
   ListBulletsIcon,
@@ -645,6 +646,7 @@ function MessageRowContent({
   }, []);
   const active = useConversationPresentation();
   const forward = useForwardMessage();
+  const replyHeld = useReplyHold().held;
   const [reporting, setReporting] = useState<"open" | "sent">();
   // The instance, not its key: a reinstalled plugin must not reopen a dialog.
   const [openAction, setOpenAction] = useState<{
@@ -1094,6 +1096,7 @@ function MessageRowContent({
       }
       onSendToChannel={
         session &&
+        !replyHeld &&
         listed &&
         !archived &&
         !readOnly &&
