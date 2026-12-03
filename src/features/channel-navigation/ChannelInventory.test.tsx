@@ -1234,6 +1234,11 @@ it("preserves disabled contribution positions when active sections reorder", asy
 
   expect(readView(scope, "channel-sidebar", {})).toMatchObject({
     contributionOrder: [
+      "pages",
+      "solo",
+      "starred",
+      "channels",
+      "dms",
       `plugin:${c.key}`,
       solo,
       `plugin:${b.key}`,
@@ -1250,6 +1255,26 @@ it("preserves disabled contribution positions when active sections reorder", asy
       "plugin:example.plugin/b",
       "plugin:example.plugin/a",
     ]),
+  );
+
+  // A card also moves past Buzz's own sections, without moving them.
+  const sidebarOrder = () =>
+    [...document.querySelectorAll<HTMLElement>("[data-sidebar-section]")].map(
+      (section) => section.dataset.sidebarSection,
+    );
+  const before = sidebarOrder().filter((key) => !key?.startsWith("plugin:"));
+  await user.click(screen.getByRole("button", { name: "More actions for C" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Move up" }));
+  await waitFor(() =>
+    expect(sidebarOrder().slice(-4)).toEqual([
+      "plugin:example.plugin/c",
+      "dms",
+      "plugin:example.plugin/b",
+      "plugin:example.plugin/a",
+    ]),
+  );
+  expect(sidebarOrder().filter((key) => !key?.startsWith("plugin:"))).toEqual(
+    before,
   );
 });
 
@@ -2903,9 +2928,46 @@ it("moves a saved group from its menu, rolls back a failed save, and retries it"
     writeOrder: order,
   });
   await preferences.queries.ensure();
-  const h = fixture(preferences.queries, "ready", [
-    { id: "beta", name: "beta", channelType: "stream" },
-  ]);
+  const rows = [{ id: "c-row", label: "C item" }];
+  const card: RegisteredSidebarCard = {
+    ...sidebarRowsCard({
+      version: 1,
+      id: "c",
+      title: "C",
+      icon: "★",
+      rows: { snapshot: () => rows, subscribe: () => () => {} },
+      select: () => ({ version: 1, kind: "home" }),
+    }),
+    key: "example.plugin/c",
+    pluginId: "example.plugin",
+    revision: "one",
+  };
+  const cards = [card];
+  const registry: SidebarSections = {
+    version: 1,
+    snapshot: () => cards,
+    subscribe: () => () => {},
+    register: () => {},
+  };
+  const h = fixture(
+    preferences.queries,
+    "ready",
+    [{ id: "beta", name: "beta", channelType: "stream" }],
+    registry,
+  );
+  const scope = h.snapshot.scope;
+  assert.exists(scope);
+  // A plugin card placed after Later stays there when moving Work fails.
+  writeView(scope, "channel-sidebar", {
+    collapsed: [],
+    contributionOrder: [
+      "group:work",
+      "group:later",
+      "plugin:example.plugin/c",
+      "channels",
+    ],
+    scrollTop: 0,
+  });
   const user = userEvent.setup();
   const groups = () =>
     [
@@ -2913,6 +2975,10 @@ it("moves a saved group from its menu, rolls back a failed save, and retries it"
         '[data-sidebar-section^="group:"]',
       ),
     ].map((section) => section.dataset.sidebarSection);
+  const sidebarKeys = () =>
+    [...document.querySelectorAll<HTMLElement>("[data-sidebar-section]")].map(
+      (section) => section.dataset.sidebarSection,
+    );
   try {
     render(h.view("beta"));
     await waitFor(() =>
@@ -2928,6 +2994,14 @@ it("moves a saved group from its menu, rolls back a failed save, and retries it"
       await screen.findByText("Couldn’t save the move for Work. offline"),
     ).toBeVisible();
     expect(groups()).toEqual(["group:work", "group:later"]);
+    const keys = sidebarKeys();
+    expect(keys.slice(keys.indexOf("group:work"))).toEqual([
+      "group:work",
+      "group:later",
+      "plugin:example.plugin/c",
+      "channels",
+      "dms",
+    ]);
     read.mockRejectedValueOnce(new Error("refresh failed"));
     await act(() => preferences.queries.refresh());
     const retry = screen.getByRole("button", { name: "Retry move" });
