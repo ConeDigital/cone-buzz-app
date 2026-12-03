@@ -720,6 +720,8 @@ export function ChannelInventory({
       channel.id ===
       (target.kind === "conversation" ? target.channelId : undefined),
   );
+  const shownSelected =
+    preserveSidebar || composingMessage ? undefined : current?.id;
   const composesChats = !!visibleSoloRegions(
     regions.regions,
     sidebar.contributionOrder,
@@ -1105,6 +1107,7 @@ export function ChannelInventory({
                     kind: "channel",
                     channelId: channel.id,
                   }),
+                channel.id === shownSelected,
               ),
             }));
             const sorted = sortSidebarRows(
@@ -1117,7 +1120,14 @@ export function ChannelInventory({
               : { ...section, rows: sorted.map(({ channel }) => channel) };
           })
         : sections,
-    [sections, rowSortModes, sectionSort, rowUnread, queries.unread],
+    [
+      sections,
+      rowSortModes,
+      sectionSort,
+      rowUnread,
+      queries.unread,
+      shownSelected,
+    ],
   );
   // Conversations that wait on you lead each card that shows unreads first.
   const showsUnreadsFirst = useSidebarUnreadsFirst(scope);
@@ -1513,6 +1523,7 @@ export function ChannelInventory({
         pluginRowSectionKey(channel, sectionKey),
         rowUnread.get(channel.id) ??
           queries.unread.snapshot({ kind: "channel", channelId: channel.id }),
+        channel.id === shownSelected,
       ),
     ))
       actions.push(
