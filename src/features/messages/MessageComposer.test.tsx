@@ -148,6 +148,7 @@ import { ResourcePicker } from "../../bundled/repos/ResourcePicker";
 import { entityHref } from "../repos/routes";
 import type { Entity, RepositoryHome } from "../repos/destinations";
 import { HELPFUL_HINT_REST_MS } from "../../shared/design-system/ui/hoverIntent";
+import { MENTION_END_KEYS } from "./mention-draft";
 
 // Pass-through spies: the real renderers run; tests count chip redraws.
 vi.mock("./MessageMarkdown", async (importOriginal) => {
@@ -1608,6 +1609,7 @@ function mountTypeahead(mounted?: (query: string) => void, viewer?: string) {
       id: "mentions",
       key: "buzz.mentions/mentions",
       pluginId: "buzz.mentions",
+      endKeys: MENTION_END_KEYS,
       revision: "1",
       title: "Mention",
       match: ({ text, start }) => mentionQuery(text, start),
@@ -9110,6 +9112,7 @@ function mountEmojiTypeahead() {
       id: "typeahead",
       key: "buzz.emoji/typeahead",
       pluginId: "buzz.emoji",
+      endKeys: [":"],
       revision: "1",
       title: "Emoji",
       match: ({ text, start }) => emojiQuery(text, start),
@@ -18313,6 +18316,7 @@ function folderChips() {
     id: "folders",
     key: "buzz.mentions/folders",
     pluginId: "buzz.mentions",
+    endKeys: MENTION_END_KEYS,
     revision: "bundled",
     title: "Folder",
     match: ({ text, start }) => mentionQuery(text, start),
@@ -18382,6 +18386,7 @@ function mountPendingMention(
       id: "mentions",
       key: "buzz.mentions/mentions",
       pluginId: "buzz.mentions",
+      endKeys: MENTION_END_KEYS,
       revision: "1",
       title: "Mention",
       match: ({ text, start }) => mentionQuery(text, start),
@@ -18501,6 +18506,7 @@ it("leaves Space literal beside a loaded longer member name and selects that nam
       id: "mentions",
       key: "buzz.mentions/mentions",
       pluginId: "buzz.mentions",
+      endKeys: MENTION_END_KEYS,
       revision: "1",
       title: "Mention",
       match: ({ text, start }) => mentionQuery(text, start),
@@ -18566,6 +18572,7 @@ function mountDirectoryMention(
       id: "mentions",
       key: "buzz.mentions/mentions",
       pluginId: "buzz.mentions",
+      endKeys: MENTION_END_KEYS,
       revision: "1",
       title: "Mention",
       match: ({ text, start }) => mentionQuery(text, start),
@@ -18962,6 +18969,7 @@ function mountSavedSoloMention() {
       id: "mentions",
       key: "buzz.mentions/mentions",
       pluginId: "buzz.mentions",
+      endKeys: MENTION_END_KEYS,
       revision: "1",
       title: "Mention",
       match: ({ text, start }) => mentionQuery(text, start),
