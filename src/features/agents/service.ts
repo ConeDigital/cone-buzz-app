@@ -5516,15 +5516,50 @@ export class AgentsService extends Service implements Agents {
         };
       },
     );
-  readInterrupted = async (agent: Agent, signal: AbortSignal) => {
-    const session = this.bindingOf(agent)?.session;
-    if (!session) throw new Error(`${agent.name}'s community isn't connected`);
-    const ids = Object.keys(this.runners.interruptedTurns(agent.key));
-    const events = await session.readRemote([{ ids, limit: ids.length }], {
-      signal,
-      fresh: true,
-    });
-    return events.filter(hasEventProof) as RelayEvent[];
+  readInterrupted = async (agent: Agent, given: AbortSignal) => {
+    const binding = this.bindingOf(agent);
+    if (!binding) throw new Error(`${agent.name}'s community isn't connected`);
+    const { session } = binding;
+    // A replaced session never settles its list, so stop with it.
+    const signal = AbortSignal.any([given, binding.controller.signal]);
+    const turns = this.runners.interruptedTurns(agent.key);
+    const ids = Object.keys(turns);
+    // The session drops events of a channel known only from this device's
+    // saved roster, as at startup, so confirm the turns' channels first: only
+    // into a discovered list, which a lookup may extend but never stand in for.
+    // Not a viewer lookup: a preview must not change what reaches agents.
+    await listed(session.channels, signal);
+    const channels = [...new Set(Object.values(turns))].filter(Boolean);
+    let unconfirmed: unknown;
+    if (channels.length)
+      await session.channels
+        .resolve?.(channels, { signal, viewerLookup: false })
+        .catch((error: unknown) => {
+          // A channel it could not confirm only hides its own rows.
+          if (signal.aborted) throw error;
+          unconfirmed = error;
+        });
+    const events = (
+      await session.readRemote([{ ids, limit: ids.length }], {
+        signal,
+        fresh: true,
+      })
+    ).filter(hasEventProof) as RelayEvent[];
+    // Nothing found while a channel is still unconfirmed may be a passing
+    // failure, so fail and let the next open read again.
+    if (
+      unconfirmed !== undefined &&
+      !events.length &&
+      channels.some(
+        (id) =>
+          (
+            session.channels.list().channels.find((item) => item.id === id) ??
+            session.channels.get?.(id)
+          )?.cached,
+      )
+    )
+      throw unconfirmed;
+    return events;
   };
   /** The agents the notice names, and only they, are resumed or forgotten. */
   private interruptedKeys() {
@@ -10680,6 +10715,26 @@ async function handOnMainAgent(session: RelaySession, pubkey: string) {
   await session.agentChoices.refresh(true, { fresh: true });
   forgetDefaultAgent(pubkey);
   await clearDeletedDefaultAgent(session, session.scope, pubkey);
+}
+/** Settles once the session's channel list is discovered; rejects when its
+ * discovery fails or `signal` aborts. */
+function listed(channels: RelaySession["channels"], signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    let off = () => {};
+    const check = () => {
+      const { status } = channels.list();
+      if (!signal.aborted && (status === "idle" || status === "loading"))
+        return;
+      off();
+      signal.removeEventListener("abort", check);
+      if (signal.aborted) reject(signal.reason);
+      else if (status === "ready") resolve();
+      else reject(new Error("Channels are not discovered yet."));
+    };
+    signal.addEventListener("abort", check, { once: true });
+    off = channels.subscribeList(check);
+    check();
+  });
 }
 /** The membership's community, as its owner knows it. */
 /** The origin of the agent's home community, as native saved it on the row:
