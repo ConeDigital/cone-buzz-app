@@ -6,7 +6,13 @@ import {
   useReducedMotion,
 } from "motion/react";
 import { XIcon } from "../icons";
-import { useRef, useState, type ComponentProps, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import { useModalWindowDrag } from "./ModalWindowDrag";
 import { IconButton } from "./IconButton";
 import { ScrollEdgeMaterial } from "./ScrollEdgeMaterial";
@@ -66,7 +72,23 @@ export type DialogProps = {
 };
 
 /** Base UI owns the modal, portal, focus trap, Escape and focus restoration. */
-export function Dialog({
+export function Dialog(props: DialogProps) {
+  const [mounted, setMounted] = useState(props.open);
+  if (props.open && !mounted) setMounted(true);
+  if (!mounted) return null;
+  const { onOpenChangeComplete } = props;
+  return (
+    <MountedDialog
+      {...props}
+      onOpenChangeComplete={(next) => {
+        if (!next) setMounted(false);
+        onOpenChangeComplete?.(next);
+      }}
+    />
+  );
+}
+
+function MountedDialog({
   open,
   onOpenChange,
   onOpenChangeComplete,
@@ -97,6 +119,10 @@ export function Dialog({
   initialFocus,
   finalFocus,
 }: DialogProps) {
+  const [entered, setEntered] = useState(false);
+  useLayoutEffect(() => {
+    setEntered(true);
+  }, []);
   const [instantClose, setInstantClose] = useState(false);
   const windowDrag = useModalWindowDrag();
   const detail = useRef<HTMLDivElement>(null);
@@ -230,8 +256,11 @@ export function Dialog({
   );
   return (
     <BaseDialog.Root
-      open={open}
-      onOpenChangeComplete={onOpenChangeComplete}
+      open={open && entered}
+      onOpenChangeComplete={(next) => {
+        if (!entered) return;
+        onOpenChangeComplete?.(next);
+      }}
       disablePointerDismissal={!dismissOnOutsideClick}
       onOpenChange={(next, details) => {
         if (
