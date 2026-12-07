@@ -134,6 +134,12 @@ if ($binary.Contains($endpoint)) {
   Check ($missing.Count -eq 0) "the feed $endpoint is compiled in, in 8-byte pieces (missing: $($missing -join ', '))"
 }
 Check ($binary.Contains('Could not fetch a valid release JSON from the remote')) "the updater plugin is linked (build.rs saw the key and the feed)"
+# The managed plugin policy (cone-buzz-infra Slice 67, ADR-519): its URL and signer.
+foreach ($name in 'BUZZ_BUILD_MANAGED_PLUGINS_URL', 'BUZZ_BUILD_MANAGED_PLUGINS_SIGNER') {
+  $lit = (Select-String -Path cone/build.env -Pattern "^$name=(.+)$").Matches.Groups[1].Value
+  $pieces = @(for ($i = 0; $i + 8 -le $lit.Length; $i += 8) { $lit.Substring($i, 8) }) + $lit.Substring($lit.Length - 8)
+  Check ($lit.Length -gt 0 -and ($binary.Contains($lit) -or @($pieces | Where-Object { -not $binary.Contains($_) }).Count -eq 0)) "$name ($lit) is compiled in"
+}
 Check (-not ($binary -match 'github\.com/block/buzz(-app)?/releases')) "no Block update endpoint"
 Write-Output "info: the identifier $identifier appears in Buzz.exe whole: $($binary.Contains($identifier))"
 

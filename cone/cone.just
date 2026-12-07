@@ -174,6 +174,11 @@ cone-sign-test:
 cone-workflow-test:
     node cone/workflow-test.mjs --mutations
 
+# cone/managed-plugins-check.sh (the policy URL and signer compiled into a
+# built app; cone-buzz-infra Slice 67) against made-up binaries.
+cone-managed-plugins-test:
+    bash cone/managed-plugins-test.sh
+
 # cone/notarize.sh, cone/release-advance.sh and cone/updater-archive.sh
 # against mocks of xcrun, hdiutil and codesign: acceptance, a dropped request
 # and a held copy, refusal, the deadline, a resume at every stage.

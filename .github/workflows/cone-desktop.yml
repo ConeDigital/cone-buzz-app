@@ -137,6 +137,9 @@ jobs:
       - name: cone-updater-test
         run: just cone-updater-test
 
+      - name: cone-managed-plugins-test
+        run: just cone-managed-plugins-test
+
       - name: cone-upstream-test
         run: just cone-upstream-test
 
@@ -649,6 +652,9 @@ jobs:
           fi
           ! grep -qE 'github\.com/block/buzz(-app)?/releases' "$RUNNER_TEMP/cone-strings.txt" || { echo "::error::Block's update endpoint is in the app"; exit 1; }
           echo "updater: ${found:-}cone/updater.pub's key compiled in; no Block endpoint"
+          # The managed plugin policy (cone-buzz-infra Slice 67, ADR-519): its
+          # URL and signer from cone/build.env, else no Cai Hem by itself.
+          bash cone/managed-plugins-check.sh "$APP/Contents/MacOS/Buzz"
           spctl --assess --type open --context context:primary-signature -vv "$DMG"
           xcrun stapler validate "$DMG"
           # What a person gets: the app inside the DMG, stapled, and Finder's

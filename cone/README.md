@@ -18,7 +18,7 @@ tree still differs from the tag under `cone/` only.
 | Path | What |
 |------|------|
 | `UPSTREAM` | the pinned upstream tag: a stable `vX.Y.Z`, never a beta, a preview or an internal `desktop-v*` tag |
-| `build.env` | the build-time configuration (no secret): the default community, Builderlab set empty on purpose |
+| `build.env` | the build-time configuration (no secret): the default community, Builderlab set empty on purpose, the managed plugin policy's URL and signer (below) |
 | `build-env.sh` | refuses a repository-root `.env*`, clears every `BUZZ_*` the build reads or the shell exports, then loads `build.env`; the release and window `--config` deltas both platforms' builds write (`cone_release_delta`, `cone_window_delta`) |
 | `tauri.cone.conf.json` | the Tauri config delta: name, identifier, icons, `Info.plist`, DMG layout and background |
 | `tauri.cone.windows.conf.json` | the Windows-only delta: the publisher (`Cone Digital AB`, confirmed by the owner; the one place it is set) and the setup and uninstaller icons (`icons/icon.ico`; NSIS's generic icon otherwise) |
@@ -33,7 +33,26 @@ tree still differs from the tag under `cone/` only.
 | `updater.pub` | the updater's public key (minisign `A11AAB7556EB3BE2`, the old app's), compiled into every build with the feed `https://buzz.cone.digital/desktop/2/latest.json` |
 | `sign-nested.sh` | signs the helpers Buzz 1.0 bundles in `Contents/Resources/bin` (Tauri leaves them linker-signed), then the app |
 | `notarize.sh`, `release-advance.sh`, `notarize-test.sh` | notarization (submit; wait through dropped requests; staple), the resumable stages of one architecture's release, and their test against mocks |
+| `managed-plugins-check.sh`, `managed-plugins-test.sh` | the policy URL and signer compiled into a built app (the release's verify step), and its test (every pull request) |
 | `updater-archive.sh`, `updater-verify.sh`, `promote-check.sh`, `updater-test.sh`, `test/updater/` | the updater archive from the stapled app; the signature check an app makes; the promotion's refusals (an older version, a platform the feed has dropped, any object but `2/latest.json`); their test, with `promote-check.sh`'s planted mutations |
+
+## Plugins every app installs (Cai Hem)
+
+`build.env` names a managed plugin policy and the key that signs it
+(`cone-buzz-infra` Slice 67, ADR-519). Every build fetches
+`https://buzz.cone.digital/desktop/plugins/managed-plugins.json` at start
+and every 6 h; when `managed-plugins.json.sig` verifies against
+`BUZZ_BUILD_MANAGED_PLUGINS_SIGNER`, its automatic entries are installed,
+enabled and kept at their pin with no click — today Cai Hem (`cai.home`).
+The policy is published and signed by `cone-buzz-infra`'s
+`scripts/desktop-plugin-publish.sh` on the owner's Mac (the key is in his
+keychain, nowhere else); this fork only compiles the URL and the public
+key in. A new signer is a new release. The product name the app shows is
+"Cone AI" (`rebrand/word`, `Info.plist`; the About panel through a
+`lines.tsv` row that sets Tauri's `package_info().name` to the word, macOS
+only); the bundle stays `Cone.app`, because the macOS updater keeps an
+installed bundle's folder name — so the word rule writes a path to the
+bundle (`Buzz.app/…`) with `productName`, which must stay one word.
 
 ## Build locally (unsigned)
 
@@ -156,7 +175,7 @@ needed: it is one-way for older Buzz 1.0 builds (upstream
 ## The in-app rebrand
 
 `cone/rebrand.sh apply` replaces every capitalised `Buzz` in the string text
-of what the app ships with `cone/rebrand/word` (`Cone`), by exact count, and
+of what the app ships with `cone/rebrand/word` (`Cone AI`), by exact count, and
 `restore` puts the files back; `cone-desktop-build` does both around `tauri
 build`. What is in scope: TypeScript/TSX/JS under `src/` (not tests),
 `public/*.js` and `*.svg`, the root HTML pages, Rust in `src-tauri/src` and
@@ -168,7 +187,7 @@ or embeds with `include_str!`. `node cone/rebrand/transform.mjs scope` lists it.
 |----------|------|
 | `strings.tsv` | path and the exact count of the word in its string text. Written by `cone/rebrand.sh measure` |
 | `keep.tsv` | text whose `Buzz` is a name another program reads (relay headers, the relay's NIP-11 name, the huddle marker, harness homes on disk, `TERM_PROGRAM`, the phone app's name): left alone, and its count must hold |
-| `lines.tsv` | exact text replacements: the share card's mark and its "BUZZ AGENT"; the default accent `iris` (purple); the welcome screen in Cone's colours — the logo's purple-red-orange gradient, white lettering, white and peach marks, the onboarding cards' tint |
+| `lines.tsv` | exact text replacements (`@WORD@` in the new text is the word): the macOS About panel's name; the share card's mark and its "BUZZ AGENT"; the default accent `iris` (purple); the welcome screen in Cone's colours — the logo's purple-red-orange gradient, white lettering, white and peach marks, the onboarding cards' tint |
 | `replacements.tsv` | whole files from `rebrand/files/`, each pinned to the upstream file's SHA-256 (the wordmark, marks, the QR icon); `make-rebrand-assets.py` renders the PNGs |
 | `exceptions.tsv` | residue-scan hits that stay, each with a reason |
 
