@@ -708,7 +708,7 @@ jobs:
   # build is two phases with the sign-in between them: the compile (half an
   # hour cold) needs no Azure; azure/login runs right after it, the signing
   # token is fetched and cached at once (valid an hour or more), and Tauri's
-  # bundle then signs Buzz.exe, the bin\ helpers, the NSIS plugins, the
+  # bundle then signs Cone.exe, the bin\ helpers, the NSIS plugins, the
   # uninstaller and the installer through cone/windows-sign.sh's
   # signCommand, and writes the installer's .sig over the signed file.
   # Nothing is trusted: after a silent install every installed executable is

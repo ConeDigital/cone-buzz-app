@@ -17,7 +17,7 @@
 # rebrand applied, scanned, the frontend and the binaries built, the bundle
 # gate on the built frontend, the tree restored and clean. `bundle` is `tauri
 # bundle --bundles nsis` with the same --config deltas, on that clean tree:
-# Tauri patches and signs Buzz.exe, signs each bin\*.exe helper, the NSIS
+# Tauri patches and signs Cone.exe, signs each bin\*.exe helper, the NSIS
 # plugins, the uninstaller and the installer, and with the updater key writes
 # the installer's .sig last (tauri-cli 2.12.3 bundle.rs, tauri-bundler 2.10.3
 # bundle.rs and windows/nsis/mod.rs). The rebrand changes only source files

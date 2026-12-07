@@ -93,7 +93,7 @@ gh run download <run> -R ConeDigital/cone-buzz-app -n cone-desktop-windows-x64-u
 
 It runs the rebrand's mutation test and check on Windows, compiles, bundles,
 installs the installer silently into a scratch folder of the runner, and
-checks what it wrote (`cone/windows-install-check.ps1`): `Buzz.exe` (upstream's binary name, as on a Mac) and `bin\buzz.exe`,
+checks what it wrote (`cone/windows-install-check.ps1`): `Cone.exe` (`mainBinaryName` in the Windows delta: the owner's ruling of 2026-12-07, decision W6; no `Buzz.exe` beside it) and `bin\buzz.exe`,
 `bin\goose-acp.exe`, `bin\buzz-agent-command.exe`; the uninstall entry's
 name, publisher and version; the `buzz://` scheme registered for
 `digital.cone.desktop`; the shortcuts and the user `PATH`; Cone's updater
@@ -111,7 +111,7 @@ cold; the Rust build 29 min of it): a 60 MiB installer that lays down
 features shows `Cone`, `Cone Digital AB`, the version; the exe's version
 resource says `Cone` and `Cone Digital AB`; the app's data folders are
 `%APPDATA%` and `%LOCALAPPDATA%\digital.cone.desktop`. The feed's URL is
-compiled into `Buzz.exe` whole. The bundle gate finds the word only inside
+compiled into `Buzz.exe` whole (the app's file is `Cone.exe` from 2.6.1). The bundle gate finds the word only inside
 kept runtime names, 29 of them, as on a Mac. The runner's Git converts to
 CRLF by default (`core.autocrlf true` in its system config), which would
 break the rebrand's hashes and exact matches: the job sets it to `false`
@@ -138,9 +138,9 @@ W7, ADR-492): Azure Artifact Signing over GitHub OIDC, inside Tauri's build.
    token the dlib asks for while GitHub's assertion (minutes) is fresh, and
    caches it (an hour or more).
 4. `cone/windows-build.sh bundle <v> --release <delta>` with the updater key:
-   Tauri signs `Buzz.exe`, the `bin\` helpers, the NSIS plugins, the
+   Tauri signs `Cone.exe`, the `bin\` helpers, the NSIS plugins, the
    uninstaller and the installer, and writes the installer's `.sig` last.
-5. `cone/windows-install-check.ps1 -Signed`: the installer, `Buzz.exe`, every
+5. `cone/windows-install-check.ps1 -Signed`: the installer, `Cone.exe`, every
    helper and the installed `uninstall.exe` signed by `Cone Digital AB` and
    timestamped (`signtool verify /pa /all /tw` and
    `Get-AuthenticodeSignature`), with every check of the unsigned build.
