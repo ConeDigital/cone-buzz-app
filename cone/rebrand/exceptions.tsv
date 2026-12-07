@@ -13,3 +13,4 @@ src/shared/design-system/icons/index.ts	Official Block Goose mark	provenance not
 src/shared/design-system/icons/index.ts	Block, Inc. corporate mark	provenance note of an icon in the design registry, never shown in the app
 src/bundled/agents/AgentCard.tsx	data-accent="bee"	the stored id of the accent colour the app shows as "Honey" (v1.0.2), never shown
 src/bundled/mentions/README.md	Honey Bee	an example display name in a developer note about mention matching (v1.0.2), not the app's name
+src/bundled/codex/resume-live.mjs	const MARKS = ["BUZZ-START"	labels a developer check (src/bundled/codex/README.md, Checks) sends as developer instructions to a local fixture model and looks for in what it was sent; never shown, not the app's name (v1.0.11)
