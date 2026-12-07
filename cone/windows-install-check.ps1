@@ -8,7 +8,7 @@
 #   cone/windows-install-check.ps1 -Version <v> -Signed -SignTool <signtool>   the release
 #
 # -Signed adds decision W7's check: the installer before it runs, and then
-# Buzz.exe, every bin\*.exe helper and the installed uninstall.exe (tauri#15018:
+# the app (<mainBinaryName>.exe), every bin\*.exe helper and the installed uninstall.exe (tauri#15018:
 # a custom sign command has left it unsigned) signed by the publisher in
 # cone/tauri.cone.windows.conf.json and timestamped
 # (cone/windows-signature-check.ps1). Without it the signatures are listed for
@@ -31,7 +31,11 @@ function Signatures([string] $what, [string[]] $files) {
 $cone = Get-Content cone/tauri.cone.conf.json -Raw | ConvertFrom-Json
 $product = $cone.productName
 $identifier = $cone.identifier
-$publisher = (Get-Content cone/tauri.cone.windows.conf.json -Raw | ConvertFrom-Json).bundle.publisher
+$delta = Get-Content cone/tauri.cone.windows.conf.json -Raw | ConvertFrom-Json
+$publisher = $delta.bundle.publisher
+# The app's file name (decision W6, the owner's ruling 2026-12-07: Cone.exe).
+$main = $delta.mainBinaryName
+if (-not $main) { throw 'cone/tauri.cone.windows.conf.json sets no mainBinaryName' }
 $pubkey = (Get-Content cone/updater.pub -Raw) -replace '\s', ''
 $endpoint = (Select-String -Path cone/build.env -Pattern '^BUZZ_UPDATER_ENDPOINT=(.+)$').Matches.Groups[1].Value
 $installer = (Resolve-Path "target/release/bundle/nsis/${product}_${Version}_x64-setup.exe").Path
@@ -65,8 +69,9 @@ Get-ChildItem $dest -Recurse -File | Sort-Object FullName | ForEach-Object {
 }
 
 Write-Output "== The files"
-$exe = Join-Path $dest 'Buzz.exe'
-Check (Test-Path $exe) "the app is Buzz.exe (upstream's Cargo binary name, as Contents/MacOS/Buzz on a Mac)"
+$exe = Join-Path $dest "$main.exe"
+Check (Test-Path $exe) "the app is $main.exe (mainBinaryName in cone/tauri.cone.windows.conf.json)"
+Check (-not (Test-Path (Join-Path $dest 'Buzz.exe'))) "no Buzz.exe (upstream's Cargo binary name) beside it"
 Check (Test-Path (Join-Path $dest 'uninstall.exe')) "uninstall.exe"
 foreach ($bin in @('buzz.exe', 'goose-acp.exe', 'buzz-agent-command.exe')) {
   Check (Test-Path (Join-Path $dest "bin\$bin")) "bin\$bin"
@@ -80,7 +85,7 @@ Check ($LASTEXITCODE -eq 0) "bin\buzz.exe --help runs"
 $signable = @(Get-ChildItem $dest -Recurse -Include *.exe, *.dll | Sort-Object FullName)
 if ($Signed) {
   Write-Output "== Authenticode signatures (decision W7)"
-  Signatures "Buzz.exe, uninstall.exe and the $(@($signable | Where-Object { $_.DirectoryName -eq (Join-Path $dest 'bin') }).Count) bin\ helper(s) — every .exe and .dll installed" @($signable | ForEach-Object FullName)
+  Signatures "$main.exe, uninstall.exe and the $(@($signable | Where-Object { $_.DirectoryName -eq (Join-Path $dest 'bin') }).Count) bin\ helper(s) — every .exe and .dll installed" @($signable | ForEach-Object FullName)
 } else {
   Write-Output "== Authenticode signatures (information only: the unsigned check)"
   $signable | ForEach-Object {
@@ -122,7 +127,7 @@ Write-Output "== The executable"
 Check ((Get-Item $exe).VersionInfo.ProductName -eq $product) "its version resource names $product"
 $binary = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($exe))
 $found = @($frames | Where-Object { $binary.Contains($_.Text) } | ForEach-Object Size)
-Check ($found -contains 256) "Buzz.exe carries cone/icons/icon.ico (frames found: $($found -join ', ') px)"
+Check ($found -contains 256) "$main.exe carries cone/icons/icon.ico (frames found: $($found -join ', ') px)"
 Check ($binary.Contains($pubkey)) "cone/updater.pub's key is compiled in"
 # The x86_64 compiler may store a short literal as 8-byte immediates (Slice 29
 # defect 237): the whole URL, or else every 8-byte piece of it.
@@ -141,7 +146,7 @@ foreach ($name in 'BUZZ_BUILD_MANAGED_PLUGINS_URL', 'BUZZ_BUILD_MANAGED_PLUGINS_
   Check ($lit.Length -gt 0 -and ($binary.Contains($lit) -or @($pieces | Where-Object { -not $binary.Contains($_) }).Count -eq 0)) "$name ($lit) is compiled in"
 }
 Check (-not ($binary -match 'github\.com/block/buzz(-app)?/releases')) "no Block update endpoint"
-Write-Output "info: the identifier $identifier appears in Buzz.exe whole: $($binary.Contains($identifier))"
+Write-Output "info: the identifier $identifier appears in $main.exe whole: $($binary.Contains($identifier))"
 
 # A first start, for the record only: the app's data folders follow the
 # identifier. A runner may not show a window; nothing fails here.
@@ -162,7 +167,7 @@ Write-Output "== The uninstaller"
 # _?= runs it in place and waits (NSIS otherwise copies it and returns).
 $process = Start-Process (Join-Path $dest 'uninstall.exe') -ArgumentList "/S _?=$dest" -Wait -PassThru
 Check ($process.ExitCode -eq 0) "uninstall.exe /S exited $($process.ExitCode)"
-Check (-not (Test-Path $exe)) "Buzz.exe removed"
+Check (-not (Test-Path $exe)) "$main.exe removed"
 Check (-not (Test-Path -LiteralPath $uninstall)) "the uninstall entry removed"
 Check (-not (Test-Path -LiteralPath 'HKCU:\Software\Classes\buzz')) "the buzz:// scheme removed"
 Check (-not (Test-Path (Join-Path ([Environment]::GetFolderPath('Programs')) "$product.lnk"))) "the Start menu shortcut removed"
