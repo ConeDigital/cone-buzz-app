@@ -1381,7 +1381,14 @@ export function createRelaySession(
   });
   const workflows = createWorkflows({
     profiles: profiles.queries,
-    reader: transport ? verified : undefined,
+    reader: transport
+      ? {
+          read: (filters, settings) =>
+            finiteRead(filters, settings, (signal) =>
+              readVerified(filters, { ...settings, signal }),
+            ),
+        }
+      : undefined,
     viewer: transport?.viewer ?? "",
     outbox: writes?.outbox,
     local: localViews,
@@ -4579,6 +4586,7 @@ export function createRelaySession(
               activityRosterKey = undefined;
               refreshChannelActivity();
               inboxFeed.reconnect();
+              workflows.reconnect();
               for (const refresh of refreshers) void refresh();
             }
           }, 0);
