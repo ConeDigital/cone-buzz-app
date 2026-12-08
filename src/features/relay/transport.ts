@@ -352,6 +352,14 @@ export function relayHttpBase(
     : undefined;
 }
 
+function parseJsonResponse(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new ReadError("invalid-response", "Relay response is not valid JSON");
+  }
+}
+
 export async function parseEvents(
   raw: unknown,
   verify: EventVerifier,
@@ -1553,7 +1561,7 @@ export async function connectBrokerTransport(
               });
               if (!result.ok) throw await relayReadError(result);
               return parseEvents(
-                JSON.parse(sized(await result.text())),
+                parseJsonResponse(sized(await result.text())),
                 verify,
                 signal,
               );
@@ -1575,7 +1583,7 @@ export async function connectBrokerTransport(
         });
         if (!result.ok) throw await readResponseError(result);
         return parseEvents(
-          JSON.parse(sized(await result.text())),
+          parseJsonResponse(sized(await result.text())),
           verify,
           signal,
         );
@@ -1603,7 +1611,11 @@ export async function connectBrokerTransport(
         if (!result.ok) throw await relayReadError(result);
         recordServerTiming(result, profiling, requestId);
         return profiling.measureAsync("read.verify", requestId, async () =>
-          parseEvents(JSON.parse(sized(await result.text())), verify, signal),
+          parseEvents(
+            parseJsonResponse(sized(await result.text())),
+            verify,
+            signal,
+          ),
         );
       }),
   };
@@ -1777,7 +1789,7 @@ export async function connectSignedTransport(
         );
         if (!result.ok) throw await readResponseError(result);
         return parseEvents(
-          JSON.parse(sized(await result.text())),
+          parseJsonResponse(sized(await result.text())),
           verify,
           signal,
         );
@@ -1797,7 +1809,11 @@ export async function connectSignedTransport(
         if (!result.ok) throw await relayReadError(result);
         recordServerTiming(result, profiling, requestId);
         return profiling.measureAsync("read.verify", requestId, async () =>
-          parseEvents(JSON.parse(sized(await result.text())), verify, signal),
+          parseEvents(
+            parseJsonResponse(sized(await result.text())),
+            verify,
+            signal,
+          ),
         );
       }),
   };
