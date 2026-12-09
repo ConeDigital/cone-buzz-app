@@ -257,11 +257,34 @@ test("Stop in a message's activity ends its local work quietly", async ({
   await expect
     .poll(() => page.evaluate(() => window.localAgentFixture.pending().length))
     .toBe(1);
-  await page.evaluate((id) => window.localAgentFixture.handover(id), event.id);
+  await page.evaluate(
+    (id) => window.localAgentFixture.handover(id, false),
+    event.id,
+  );
   const activity = thread
     .locator(`[data-message-id="${event.id}"]`)
     .getByRole("button", { name: /^View agent activity:/ });
   await expect(activity).toHaveAccessibleName(/Local tester/);
+  const row = thread.locator(`[data-message-id="${event.id}"]`);
+  const stop = row.getByRole("button", {
+    name: "Stop Local tester",
+    exact: true,
+  });
+  // With only dots, pointing at them reveals Stop but still opens Activity.
+  await animationsSettled(row, { subtree: true });
+  const dots = await row
+    .locator("[data-thread-working] [data-state]")
+    .boundingBox();
+  const point = { x: dots.x + dots.width / 2, y: dots.y + dots.height / 2 };
+  await page.mouse.move(point.x, point.y);
+  await expect(stop.locator("..")).toHaveCSS("opacity", "1");
+  await expect(stop).toHaveCSS("pointer-events", "auto");
+  expect(
+    await activity.evaluate(
+      (trigger, { x, y }) => trigger.contains(document.elementFromPoint(x, y)),
+      point,
+    ),
+  ).toBe(true);
   // A long step stays on one line and ends in an ellipsis.
   await page.evaluate(
     (id) =>
@@ -272,11 +295,6 @@ test("Stop in a message's activity ends its local work quietly", async ({
       ),
     event.id,
   );
-  const row = thread.locator(`[data-message-id="${event.id}"]`);
-  const stop = row.getByRole("button", {
-    name: "Stop Local tester",
-    exact: true,
-  });
   await page.mouse.move(0, 0);
   const restingBox = await activity.boundingBox();
   await row
