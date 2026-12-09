@@ -124,7 +124,7 @@ test("previews build main daily and after each stable release, with one version 
       true,
     );
   assert.equal(refresh_ci.needs, "purge_caches");
-  assert.equal(refresh_ci.uses, "./.github/workflows/ci.yml");
+  assert.equal(refresh_ci.uses, "$/.github/workflows/ci.yml");
   assert.ok("workflow_call" in parse(read(".github/workflows/ci.yml")).on);
   assert.equal(
     desktop.with.preview_version,
@@ -141,7 +141,7 @@ test("all-platform releases preserve candidate isolation and read-only installer
   assert.equal(caller.permissions.contents, "read");
   // The preview caller builds main, or Windows/Linux candidates from any branch.
   const { desktop } = caller.jobs;
-  assert.equal(desktop.uses, "./.github/workflows/desktop-build.yml");
+  assert.equal(desktop.uses, "$/.github/workflows/desktop-build.yml");
   assert.equal(desktop.with.candidates, `\${{ inputs.candidates == true }}`);
   assert.equal(selected(desktop), true);
   assert.equal(
@@ -219,6 +219,16 @@ test("all-platform releases preserve candidate isolation and read-only installer
     assert.equal(
       value("BUZZ_UPDATER_ENDPOINT", { release_version }),
       feed("stable-feed"),
+    );
+  // Every updater build offers Stable and Beta (the preview feed).
+  assert.equal(value("BUZZ_UPDATER_CHANNELS", { candidates: true }), "");
+  for (const release_version of ["", "1.0.0"])
+    assert.deepEqual(
+      JSON.parse(value("BUZZ_UPDATER_CHANNELS", { release_version })),
+      [
+        { id: "stable", label: "Stable", endpoint: feed("stable-feed") },
+        { id: "beta", label: "Beta", endpoint: feed("preview-feed") },
+      ],
     );
   assert.equal(workflow.env.RELEASE_VERSION, `\${{ inputs.release_version }}`);
 
