@@ -90,12 +90,32 @@ test("link previews draw web cards below messages and let a plugin claim its own
       .toBe(true);
     await expect(spoof.locator("img")).toHaveCount(0);
 
+    // Five cards share one row; the last starts past its edge and scrolls in.
     const third = rows.nth(3);
-    await expect(third.getByRole("link")).toHaveCount(3);
-    await third.getByRole("button", { name: "Show 2 more previews" }).click();
-    await expect(third.getByRole("link")).toHaveCount(5);
-    await third.getByRole("button", { name: "Show fewer previews" }).click();
-    await expect(third.getByRole("link")).toHaveCount(3);
+    const cards = third.getByRole("link");
+    await expect(cards).toHaveCount(5);
+    await expect(cards.last()).not.toBeInViewport();
+    await cards.last().focus();
+    await expect(cards.last()).toBeInViewport({ ratio: 0.9 });
+
+    // A mouse drags the row back; the press opens and selects nothing.
+    const popups = [];
+    page.on("popup", (popup) => popups.push(popup));
+    const status = page.getByRole("status", { name: "Opened link" });
+    const opened = await status.textContent();
+    const scrolled = () => third.evaluate((row) => row.scrollLeft);
+    const before = await scrolled();
+    const box = await cards.last().boundingBox();
+    const y = box.y + box.height / 2;
+    // A card's width carries the row past the midpoint to the card before.
+    await page.mouse.move(box.x + 8, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 8 + box.width, y, { steps: 8 });
+    await page.mouse.up();
+    await expect.poll(scrolled).toBeLessThan(before);
+    expect(await page.evaluate(() => getSelection().toString())).toBe("");
+    await expect(status).toHaveText(opened);
+    expect(popups).toHaveLength(0);
 
     // On a narrow card, the site name and then the subdomains give way, but
     // the label that identifies the host and its suffix stay whole.
