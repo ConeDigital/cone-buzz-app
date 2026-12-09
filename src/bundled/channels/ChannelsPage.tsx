@@ -27,6 +27,10 @@ import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { useReturnHighlight } from "../../features/messages/use-return-highlight";
 import { useMessageOpening } from "../../features/messages/use-message-opening";
+import {
+  useOpeningFocus,
+  usePendingRequest,
+} from "../../features/messages/use-pending-request";
 import { ChannelBody } from "./ChannelBody";
 import { InlineThreadSheet } from "./InlineThreadSheet";
 import {
@@ -494,6 +498,8 @@ function ChannelWorkspace({
   const [joinNoticeHeight, setJoinNoticeHeight] = useState(0);
   const [contentReadyChannel, setContentReadyChannel] = useState<string>();
   const [composerFocus, setComposerFocus] = useState(0);
+  // A request lapses at the next input, so a later composer mount cannot replay it.
+  const pendingComposerFocus = usePendingRequest(composerFocus);
   const [trackSoloMove, soloMoveNotices] = useSoloMoveRecovery(queries);
   const historyContainer = useRef<HTMLElement>(null);
   // The channel whose lost membership took focus from the conversation.
@@ -865,6 +871,13 @@ function ChannelWorkspace({
     navigation?.target.kind === "conversation"
       ? navigation.target.threadRootId
       : undefined;
+  // The inline thread an opening draws over the conversation.
+  const requestedInline =
+    navigation?.target.kind === "conversation"
+      ? navigation.target.inline
+      : undefined;
+  // The bound request arrives after the composer's first render.
+  const openingFocus = navigation?.focus ?? navigator?.snapshot().attempt.focus;
   // A thread's channel link names its root alone: the message is shown in
   // the channel's timeline with its thread closed, whatever replies it has.
   const requestedInChannel =
@@ -1308,6 +1321,23 @@ function ChannelWorkspace({
       threadPane,
       detailReply,
     ],
+  );
+  // A composer-focused opening focuses the conversation composer unless its
+  // message opens in a thread, inline or not, which then owns focus, or the connection can
+  // only read, leaving no box to focus. A live reader waits for the exact
+  // placement; a cached one uses what it has.
+  const composerOwnsOpening =
+    !requestedThread &&
+    !requestedInline &&
+    !routedThread &&
+    !readingOnly &&
+    (!requestedMessage || cached || !!current?.cached || !!exact);
+  // The conversation already shown keeps its composer mounted, so autofocus
+  // cannot take it; request it once per opening.
+  useOpeningFocus(
+    navigation,
+    !!currentId && currentId === requestedChannel && composerOwnsOpening,
+    () => setComposerFocus((value) => value + 1),
   );
   // A visit in the channel's context shows its root in the timeline, reading
   // older pages to find it: the root alone, which the timeline reveals as any
@@ -2856,7 +2886,7 @@ function ChannelWorkspace({
     !requestedThread &&
     !membersOpen &&
     !fullscreenMedia &&
-    (navigation?.focus ?? navigator?.snapshot().attempt.focus) !== "preserve" &&
+    openingFocus !== "preserve" &&
     tabState.tabs.some(
       (tab) =>
         tab.kind === "thread" &&
@@ -3371,13 +3401,13 @@ function ChannelWorkspace({
                 committedVisit.current?.channelType === "solo" &&
                 current.channelType !== "solo"
               ) &&
-              // The bound request arrives after the composer's first render.
-              (navigation?.focus ?? navigator?.snapshot().attempt.focus) !==
-                "preserve" &&
               !current.readOnly &&
-              !requestedMessage &&
-              !requestedThread &&
-              !routedThread
+              (openingFocus === "composer"
+                ? composerOwnsOpening && !navigation?.interrupted
+                : openingFocus !== "preserve" &&
+                  !requestedMessage &&
+                  !requestedThread &&
+                  !routedThread)
             }
             trailingTool={
               solo ? (
@@ -3404,7 +3434,7 @@ function ChannelWorkspace({
             }
             onSend={onComposerSend}
             onCommand={handleCommand}
-            focusRequest={composerFocus}
+            focusRequest={pendingComposerFocus ?? 0}
           />
         )}
       {inlineThread && current && (
@@ -3437,6 +3467,11 @@ function ChannelWorkspace({
           rootId={inlineThread}
           messageId={addressed?.inlineMessage}
           linkNavigation={inlineLinkNavigation}
+          composerOpening={
+            openingFocus === "composer" && inlineThread === requestedInline
+              ? navigation
+              : undefined
+          }
           // A layer over the thread grows the thread to fit it.
           tall={
             !!layerTarget &&
