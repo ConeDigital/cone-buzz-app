@@ -427,8 +427,11 @@ if that desktop app is up and running.
   picks a model and thinking level for that message, and the turn's activity
   says which and why. A message sent while the agent is working keeps its
   model, and a model chosen beside Send still wins.
-- **While it works**, the agent shows typing dots, and you can stop it. If it
-  can't finish, it says why and offers **Retry**.
+- **While it works**, the agent shows typing dots, and you can stop it. When
+  one agent you can stop is working, hover or focus its dots to show **Stop**
+  (always shown on touch screens), or click them to open its activity. When
+  several work, hover the dots to stop each one. If it can't finish, it says
+  why and offers **Retry**.
 - **Stop from another device.** Stop also works for your agent running on
   another of your devices, while that device's desktop app is open. When only
   its typing dots reach this device, Stop shows in threads, not in Solo chats

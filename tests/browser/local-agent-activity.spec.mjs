@@ -341,6 +341,7 @@ test("Stop in a message's activity ends its local work quietly", async ({
 test("Stop in a top-level mention's thread activity stops its work", async ({
   page,
   app,
+  browserName,
 }) => {
   await open(page, app);
   await expect
@@ -412,10 +413,10 @@ test("Stop in a top-level mention's thread activity stops its work", async ({
     page.getByText("Checking the request", { exact: true }),
   ).toBeVisible();
   await expect(summary).toHaveCount(0);
-  const stop = page.getByRole("button", {
-    name: "Stop Local tester",
-    exact: true,
-  });
+  const stop = thread
+    .getByRole("listitem")
+    .filter({ has: page.getByRole("button", { name: /^Collapse activity/ }) })
+    .getByRole("button", { name: "Stop Local tester", exact: true });
   await expect(stop).toBeVisible();
   await expect(
     page.getByRole("button", { name: "View transcript", exact: true }),
@@ -438,7 +439,31 @@ test("Stop in a top-level mention's thread activity stops its work", async ({
   ).toBeVisible();
   const live = thread.locator("[data-conversation-activity]");
   await expect(live.getByText("Local tester", { exact: true })).toBeVisible();
-  await stop.click();
+  // The live dots offer the same request's Stop on hover, without resizing.
+  const dots = live.getByRole("button", { name: /^Activity: .+ working$/ });
+  const liveStop = live.getByRole("button", {
+    name: "Stop Local tester",
+    exact: true,
+  });
+  await page.mouse.move(0, 0);
+  const resting = await dots.boundingBox();
+  // Stop covers the end of the dots-only bubble once shown; hover its start.
+  await dots.hover({ position: { x: 8, y: 8 } });
+  await liveStop.click({ trial: true });
+  await expect(
+    page.getByRole("dialog", { name: "Working now", exact: true }),
+  ).toHaveCount(0);
+  expect(await dots.boundingBox()).toEqual(resting);
+  // The keyboard reaches the same Stop from the bubble.
+  await page.mouse.move(0, 0);
+  await dots.focus();
+  await page.keyboard.press(
+    browserName === "webkit" && process.platform === "darwin"
+      ? "Alt+Tab"
+      : "Tab",
+  );
+  await expect(liveStop).toBeFocused();
+  await liveStop.press("Enter");
   await expect
     .poll(() => page.evaluate(() => window.localAgentFixture.stopped()))
     .toEqual([request.id]);
@@ -446,9 +471,17 @@ test("Stop in a top-level mention's thread activity stops its work", async ({
   await expect(
     page.getByText("Stopped Local tester", { exact: true }),
   ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: /^Collapse activity history:/ }),
-  ).toBeFocused();
+  // The retired live bubble hands keyboard focus to a nearby message control.
+  await expect(liveStop).toHaveCount(0);
+  await expect(stop).toHaveCount(0);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          document.activeElement?.matches("[data-message-id] button") ?? false,
+      ),
+    )
+    .toBe(true);
   // The agent replied in the thread, so the outcome follows its replies.
   const note = thread.getByRole("button", {
     name: /activity history: Local tester: Stopped/,
