@@ -553,7 +553,33 @@ test("edits and preserves drafts using host UI, then adopts an agent revision wi
   await expect(
     share.getByRole("button", { name: "Link copied" }),
   ).toBeVisible();
+  await page.goBack();
+  await expect(share).toBeHidden();
+  await expect(article).toBeVisible();
+  await page.goForward();
+  await expect(share).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+BracketLeft");
+  await expect(share).toBeHidden();
+  await expect(article).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+BracketRight");
+  await expect(share).toBeVisible();
+  // The desktop host forwards mouse history input through these events.
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("buzz:history-back")),
+  );
+  await expect(share).toBeHidden();
+  await expect(article).toBeVisible();
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("buzz:history-forward")),
+  );
+  await expect(share).toBeVisible();
   await share.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(share).toBeHidden();
+  await page.goBack();
+  await expect(search).toBeVisible();
+  await expect(share).toBeHidden();
+  await page.goForward();
+  await expect(article).toBeVisible();
   await expect(share).toBeHidden();
   const body = article.getByRole("textbox", { name: "Doc body", exact: true });
   await body.fill("");
@@ -561,6 +587,14 @@ test("edits and preserves drafts using host UI, then adopts an agent revision wi
   await expect(body).toHaveText("[[");
   await article.getByRole("button", { name: "Link", exact: true }).click();
   const linkDialog = page.getByRole("dialog", { name: "Add link" });
+  await expect(linkDialog.getByRole("textbox", { name: "URL" })).toBeVisible();
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("buzz:history-back")),
+  );
+  await expect(linkDialog).toBeHidden();
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("buzz:history-forward")),
+  );
   await expect(linkDialog.getByRole("textbox", { name: "URL" })).toBeVisible();
   await expect(
     linkDialog.getByRole("combobox", { name: "Link destination" }),
@@ -615,11 +649,21 @@ test("edits and preserves drafts using host UI, then adopts an agent revision wi
   const preview = page.getByRole("dialog", { name: "Revision preview" });
   const revision = preview.getByRole("region", { name: "Selected revision" });
   await expect(revision).toContainText("You ·");
+  await page.keyboard.press("ControlOrMeta+BracketLeft");
+  await expect(preview).toBeHidden();
+  await page.keyboard.press("ControlOrMeta+BracketRight");
+  await expect(preview).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(preview).toBeHidden();
   await expect(
     article.getByRole("button", { name: "Doc actions" }),
   ).toBeFocused();
+  await page.goBack();
+  await expect(search).toBeVisible();
+  await expect(preview).toBeHidden();
+  await page.goForward();
+  await expect(article).toBeVisible();
+  await expect(preview).toBeHidden();
   await pageAction(page, article, "Markdown source");
   await expect(
     article.getByRole("textbox", { name: "Markdown", exact: true }),
@@ -699,6 +743,24 @@ Unsaved source edit. Rich edit.`.trimEnd(),
       )
       .toBe(true);
   }
+  // Resolving a conflict over an open dialog must not stack another visit.
+  await pageAction(page, article, "Revision history");
+  await page
+    .getByRole("menuitem", { name: /Connected docs plan.*You/ })
+    .last()
+    .click();
+  await page.evaluate(() =>
+    window.docsFixture.agentEdit(window.docsFixture.plan, "Unseen edit", false),
+  );
+  await preview.getByRole("button", { name: "Restore this version" }).click();
+  await page
+    .getByRole("dialog", { name: "This doc has a newer revision" })
+    .getByRole("button", { name: "Use latest version" })
+    .click();
+  await page.keyboard.press("Escape");
+  await expect(preview).toBeHidden();
+  await page.goBack();
+  await expect(preview).toBeHidden();
   expect(errors.unexplained()).toEqual([]);
 });
 
