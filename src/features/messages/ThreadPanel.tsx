@@ -51,6 +51,7 @@ import {
 import { XIcon } from "../../shared/design-system/icons/index";
 import type {
   ConversationExtensions,
+  ConversationKind,
   ConversationWorkspaceProps,
 } from "../conversation/contracts";
 import type { ChannelMessage } from "../relay/contracts";
@@ -66,6 +67,7 @@ import {
 import { useProfileGeneration, useRowProfiles } from "../relay/react";
 import { diffPreview, rowProfileIds } from "../relay/membership";
 import { plainText } from "../markdown/plain-text";
+import type { DetailsState } from "./DetailsMessage";
 import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
 import { MessageContextMenus } from "./MessageActionBar";
 import {
@@ -110,6 +112,8 @@ export type ThreadPanelProps = {
   channelId: string;
   /** Solo agents answer at top level, so a Solo thread is read-only. */
   soloConversation?: boolean | undefined;
+  /** For details policies; see MessageRow. */
+  conversationKind?: ConversationKind | undefined;
   disabled?: boolean | undefined;
   messageId: string;
   /** Display and compose only within this invocation's branch. */
@@ -599,6 +603,7 @@ function OwnedThreadPanel({
   onOpenMediaReview,
   canOpenLink,
   soloConversation,
+  conversationKind,
   disabled,
   replyRequest,
   focusRequest,
@@ -686,6 +691,7 @@ function OwnedThreadPanel({
       intro={intro}
       trailing={trailing}
       soloConversation={soloConversation}
+      conversationKind={conversationKind}
       disabled={disabled}
       extensions={extensions}
       session={session}
@@ -735,6 +741,7 @@ function ThreadMessages({
   onOpenMediaReview,
   canOpenLink,
   soloConversation,
+  conversationKind,
   disabled,
   replyRequest,
   focusRequest,
@@ -766,6 +773,7 @@ function ThreadMessages({
   selectionFailure?: SelectionFailure | undefined;
   /** Solo agents answer at top level, so a Solo thread is read-only. */
   soloConversation?: boolean | undefined;
+  conversationKind?: ConversationKind | undefined;
   disabled?: boolean | undefined;
   extensions?: ConversationExtensions | undefined;
   session: RelaySession;
@@ -1141,9 +1149,12 @@ function ThreadMessages({
   // The latest message, when it is details that drew themselves expanded.
   const autoOpened = useRef<string | undefined>(undefined);
   const latestId = useRef<string | undefined>(undefined);
+  // Only the latest message is placed: an older row that opens on its own,
+  // such as one remounting during a scroll, must not take its place.
   const openedDetails = useCallback((id: string) => {
-    autoOpened.current = id;
+    if (id === latestId.current) autoOpened.current = id;
   }, []);
+  const [detailsState] = useState(() => new Map<string, DetailsState>());
   /** Follows the end. Details that opened on their own taller than the view
    * show from their start instead, and the reader stops following there, as
    * if they had been expanded there. */
@@ -2401,7 +2412,9 @@ function ThreadMessages({
             retry={session.messages.retry}
             onExpandDetails={expandDetails}
             onAutoOpenDetails={openedDetails}
+            detailsState={detailsState}
             latest={!inside && row.id === lastMessage?.id}
+            conversationKind={conversationKind}
             {...(canSeekVideo ? { onMediaTime: handleMediaTime } : {})}
             {...(onOpenMediaReview && rootId
               ? { onOpenMediaReview: openRootMedia }
@@ -2942,8 +2955,10 @@ function ThreadMessages({
                     }
                     row={snapshot.root}
                     latest={rootLatest}
+                    conversationKind={conversationKind}
                     onExpandDetails={expandDetails}
                     onAutoOpenDetails={openedDetails}
+                    detailsState={detailsState}
                     representedAgents={stableActivity.agents(
                       snapshot.root.id,
                       rootPresentation.representedAgents.get(snapshot.root.id),
