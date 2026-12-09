@@ -312,6 +312,27 @@ built-in and other members' names are advisory. Concurrent writers in other
 sessions or devices can still race. The ordinary two-argument `add` retains
 its existing replacement behavior.
 
+## Create a channel from a section or template
+
+Check `session.channelCreation.supportsSectionAndTemplate === true` before
+passing `section` or `template` to `session.channelCreation.create(input)`.
+Older hosts omit the marker and would ignore both fields.
+
+- `section` is a sidebar section's id or name, from
+  `session.sidebarPreferences`. The channel is filed there.
+- `template` is a channel template's id or name, from
+  `session.channelCreation.templates()`, which lists `{ id, name }` as a frozen snapshot; `session.channelCreation.subscribeTemplates(listener)` calls back when it changes.
+- A section alone applies its default template, as New channel does in that
+  section. A template alone applies that template outside any section. Both
+  file the channel in the section with the chosen template.
+
+Ids match first, then trimmed names, ignoring case. Don't pass `setup` with
+either field. Identical concurrent calls share one create. Before anything is
+written, `create` rejects with `code` `section_not_found`,
+`section_ambiguous`, `template_not_found` or `template_ambiguous`. A rejection
+without a code, such as sections that couldn't load, may succeed on retry.
+Visibility and lifetime (`ttlSeconds`) apply as usual.
+
 ## Migration writes
 
 Check `ctx.relay.snapshot().session.supportsMigrationWrites === true` before

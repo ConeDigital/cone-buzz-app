@@ -3090,6 +3090,9 @@ export class AgentsService extends Service implements Agents {
   private readonly coreMemory: CoreMemoryCache;
   /** Counts list requests, so only the latest one is applied. */
   private listed = 0;
+  /** The newest list request that has landed, and who waits for one. */
+  private listSettled = 0;
+  private listWaiters: (() => void)[] = [];
   /** Each running cleanup of a deleted membership, by key, how to stop it,
    * and whether it finished. */
   private cleaning = new Map<
@@ -4356,7 +4359,7 @@ export class AgentsService extends Service implements Agents {
       return () => {
         clearInterval(tick);
         // A list still being read is stale: it must not reopen communities.
-        this.listed++;
+        this.settleList(++this.listed);
         for (const stop of stops) stop();
         for (const origin of [...this.bound.keys()]) this.unbind(origin);
         runnersOf(this).clear();
@@ -6035,7 +6038,7 @@ export class AgentsService extends Service implements Agents {
   private localCache:
     | {
         identities: readonly AgentIdentity[];
-        state: Pick<AgentsSnapshot, "status" | "error">;
+        state: Pick<AgentsSnapshot, "status" | "error" | "teams">;
         bindings: number;
         remote: ReadonlySet<AgentKey>;
         hosted: readonly Agent[];
@@ -6065,7 +6068,8 @@ export class AgentsService extends Service implements Agents {
       cached.hosted.length === hosted.length &&
       hosted.every((agent, index) => agent === cached.hosted[index]) &&
       cached.state.status === state.status &&
-      cached.state.error === state.error;
+      cached.state.error === state.error &&
+      cached.state.teams === state.teams;
     // Reread each agent's binding only after one may have changed.
     const bindings = this.executions.bindingChanges();
     if (unchanged && cached.bindings === bindings) return cached.value;
@@ -6118,6 +6122,9 @@ export class AgentsService extends Service implements Agents {
             ),
           }
         : {}),
+      teams: freezeArray(
+        state.teams.map(({ id, members }) => Object.freeze({ id, members })),
+      ),
       ...(state.error ? { error: state.error } : {}),
     });
     this.localCache = { identities, state, bindings, remote, hosted, value };
@@ -10454,8 +10461,22 @@ export class AgentsService extends Service implements Agents {
   async refresh() {
     if (!this.native) return;
     const turn = ++this.listed;
+    await this.readList(this.native, turn);
+    // A newer read replaced this one: wait until one at least as new lands.
+    while (this.listSettled < turn)
+      await new Promise<void>((resolve) => {
+        this.listWaiters.push(resolve);
+      });
+  }
+
+  private settleList(turn: number) {
+    if (turn > this.listSettled) this.listSettled = turn;
+    for (const wake of this.listWaiters.splice(0)) wake();
+  }
+
+  private async readList(native: AgentsNative, turn: number) {
     try {
-      const rows = await this.native.list();
+      const rows = await native.list();
       // A newer list is on its way; this one may predate a change.
       if (turn !== this.listed) return;
       // One still joining, or a Join a crash cut short, is no membership.
@@ -10508,10 +10529,14 @@ export class AgentsService extends Service implements Agents {
         error: message(error),
       });
     }
-    this.watch();
-    this.update();
-    this.notify();
-    this.sync();
+    try {
+      this.watch();
+      this.update();
+      this.notify();
+      this.sync();
+    } finally {
+      this.settleList(turn);
+    }
   }
 
   /** Brings the relay in line with the saved identities: publishes each name
