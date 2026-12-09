@@ -15,6 +15,7 @@ import {
 import { LinkDismissContext } from "../conversation/LinkLabelContext";
 import type {
   ContributionReader,
+  LinkPreviewContent,
   LinkPreviewRenderer,
   LinkPreviewSettings,
   LinkPreviewStatus,
@@ -24,6 +25,9 @@ import { ScrollRow } from "../../shared/design-system/ui/ScrollRow";
 import { combineStatuses, linkPreviewStatus } from "./link-preview-status";
 import type { PreviewLink } from "./preview-links";
 import styles from "./LinkPreviews.module.css";
+
+/** A message previews this many of its links; the rest stay plain links. */
+const MAX_PREVIEWS = 5;
 
 const none: readonly Contribution<LinkPreviewRenderer>[] = [];
 const noSubscribe = () => () => {};
@@ -38,6 +42,7 @@ function LinkPreviewCard({
   renderer,
   open,
   dismiss,
+  report,
 }: {
   url: string;
   messageId: string | undefined;
@@ -45,9 +50,10 @@ function LinkPreviewCard({
   renderer: Contribution<LinkPreviewRenderer>;
   open(): boolean;
   dismiss: (() => Promise<void>) | undefined;
+  report(content: LinkPreviewContent): void;
 }) {
   const opener = useTargetOpener<LinkPreviewRenderer>(registry, renderer);
-  const props = { url, open, opener, dismiss };
+  const props = { url, open, opener, dismiss, report };
   if (renderer.drafts) {
     const Preview = renderer.component;
     return <Preview {...props} messageId={messageId} />;
@@ -158,14 +164,17 @@ export function LinkPreviews({
     };
   }, []);
   const dismissLink = useContext(LinkDismissContext);
-  const matched = links.flatMap(({ url, at }) => {
+  const matched = links
+    .flatMap(({ url, at }) => {
+      const renderer = resolveMatch(renderers, url);
+      return renderer ? [{ url, at, renderer }] : [];
+    })
+    // Links, not drawn cards, fill the places, so an empty card never pulls
+    // in a later link and the row stays as it first drew.
+    .slice(0, MAX_PREVIEWS)
     // The draft shows the card the sent message will, or none: a renderer
     // that skips drafts must not hand its link to a catch-all behind it.
-    const renderer = resolveMatch(renderers, url);
-    return renderer && (messageId !== undefined || renderer.drafts)
-      ? [{ url, at, renderer }]
-      : [];
-  });
+    .filter(({ renderer }) => messageId !== undefined || renderer.drafts);
   const distinct = [...new Set(matched.map(({ renderer }) => renderer))];
   const identity = distinct.map(contributionKey).join(",");
   // biome-ignore lint/correctness/useExhaustiveDependencies: identity names exactly the registrations in distinct.
@@ -216,6 +225,42 @@ export function LinkPreviews({
       { url, at, renderer, status, key: `${contributionKey(renderer)}:${url}` },
     ];
   });
+  const [contents, setContents] = useState<
+    ReadonlyMap<string, LinkPreviewContent>
+  >(() => new Map());
+  const reporters = useRef(
+    new Map<string, (content: LinkPreviewContent) => void>(),
+  );
+  const reporter = (id: string) => {
+    let report = reporters.current.get(id);
+    if (!report) {
+      report = (content) =>
+        setContents((all) =>
+          all.get(id) === content ? all : new Map(all).set(id, content),
+        );
+      reporters.current.set(id, report);
+    }
+    return report;
+  };
+  // Blank cards stay mounted, so a card that draws again is seen at once.
+  const blanks = new Set(blank.split("\n"));
+  const shown = cards.flatMap(({ key: id, status }) => {
+    if (blanks.has(id)) return [];
+    const content = status === "ready" ? contents.get(id) : undefined;
+    return [{ id, content: content ?? "found" }];
+  });
+  // Links with nothing to show keep one card between them, and none beside a
+  // card that found something. A card still loading hides nothing.
+  const found = shown.some(({ content }) => content === "found");
+  const firstEmpty = shown.find(({ content }) => content === "empty");
+  const hidden = new Set(
+    shown
+      .filter(
+        ({ id, content }) =>
+          content === "empty" && (found || id !== firstEmpty?.id),
+      )
+      .map(({ id }) => id),
+  );
   const container = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const root = container.current;
@@ -268,8 +313,6 @@ export function LinkPreviews({
     root.focus({ preventScroll: true });
   });
   if (!registry || !matched.length) return null;
-  // Blank cards stay mounted, so a card that draws again is seen at once.
-  const blanks = new Set(blank.split("\n"));
   const drawn = cards.some(({ key }) => !blanks.has(key));
   return (
     <ScrollRow
@@ -305,11 +348,12 @@ export function LinkPreviews({
           );
         }
         return (
+          // Kept mounted while hidden, so the card goes on reporting.
           <div
             key={cardKey}
             ref={guardFocus}
             className={styles.card}
-            hidden={blanks.has(cardKey)}
+            hidden={blanks.has(cardKey) || hidden.has(cardKey)}
             data-link-preview-card={cardKey}
           >
             <ContributionBoundary fallback={null} resetIdentity={key}>
@@ -328,6 +372,7 @@ export function LinkPreviews({
                     ? () => dismissLink({ url, at })
                     : undefined
                 }
+                report={reporter(cardKey)}
               />
             </ContributionBoundary>
           </div>

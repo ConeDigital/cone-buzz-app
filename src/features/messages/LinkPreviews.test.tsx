@@ -6,11 +6,12 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Contribution } from "../../plugins/contributions";
 import type {
   ContributionReader,
+  LinkPreviewContent,
   LinkPreviewProps,
   LinkPreviewRenderer,
 } from "../conversation/contracts";
@@ -150,6 +151,164 @@ it("keeps keyboard focus in the previews when a focused card goes away", () => {
   expect(document.activeElement).toBe(
     screen.getByRole("button", { name: "Open https://2.example/" }),
   );
+});
+
+it("previews at most the first five links, in message order", () => {
+  const Card = ({ url, report }: LinkPreviewProps) => {
+    // An empty card is still one of the five, so the row never grows after load.
+    useLayoutEffect(
+      () => report?.(url.includes("/1") ? "empty" : "found"),
+      [report, url],
+    );
+    return <button type="button">{url}</button>;
+  };
+  const urls = (count: number) =>
+    Array.from({ length: count }, (_, n) => `https://a.example/${n + 1}`);
+  const registry = reader([entry("web", () => true, 100, Card)]);
+  const draw = (links: readonly string[]) => (
+    <LinkPreviews
+      links={links.map((url) => ({ url }))}
+      messageId="m"
+      registry={registry}
+      onOpenLink={() => true}
+    />
+  );
+  // Hidden cards count too: their buttons stay in the document.
+  const drawn = () =>
+    [...document.querySelectorAll("button")].map(
+      (button) => button.textContent,
+    );
+  const { rerender } = render(draw(urls(5)));
+  expect(drawn()).toEqual(urls(5));
+  rerender(draw(urls(7)));
+  expect(drawn()).toEqual(urls(5));
+});
+
+it("leaves links that get no card out of the five", () => {
+  const Card = ({ url }: LinkPreviewProps) => (
+    <button type="button">{url}</button>
+  );
+  const page = (n: number) => `https://a.example/page-${n}`;
+  const file = (n: number) => `https://a.example/file-${n}.pdf`;
+  const links = [file(1), page(1), file(2), page(2), page(3), file(3)].concat(
+    [4, 5, 6].map(page),
+  );
+  render(
+    <LinkPreviews
+      links={links.map((url) => ({ url }))}
+      messageId="m"
+      registry={reader([
+        entry("web", (url) => !url.endsWith(".pdf"), 100, Card),
+      ])}
+      onOpenLink={() => true}
+    />,
+  );
+  expect(
+    screen.getAllByRole("button").map((button) => button.textContent),
+  ).toEqual([1, 2, 3, 4, 5].map(page));
+});
+
+it("counts a draft's links toward the five as the sent message will", () => {
+  const Card = ({ url }: LinkPreviewProps) => (
+    <button type="button">{url}</button>
+  );
+  const sentOnly = entry("sent", (url) => url.endsWith("/1"), 10, Card);
+  const drafts = {
+    ...entry("web", () => true, 100, Card),
+    drafts: true,
+  } as Contribution<LinkPreviewRenderer>;
+  const urls = [1, 2, 3, 4, 5, 6].map((n) => `https://a.example/${n}`);
+  render(
+    <LinkPreviews
+      links={urls.map((url) => ({ url }))}
+      registry={reader([sentOnly, drafts])}
+      onOpenLink={() => true}
+    />,
+  );
+  expect(
+    screen.getAllByRole("button").map((button) => button.textContent),
+  ).toEqual(urls.slice(1, 5));
+});
+
+it("hides empty cards beside a card that found something, and keeps the first when all are empty", () => {
+  const set = new Map<string, (content: LinkPreviewContent) => void>();
+  const Card = ({ url, report }: LinkPreviewProps) => {
+    const [content, setContent] = useState<LinkPreviewContent>("loading");
+    set.set(url, setContent);
+    useLayoutEffect(() => report?.(content), [report, content]);
+    return <button type="button">{url}</button>;
+  };
+  const [a, b, c] = [
+    "https://a.example/",
+    "https://b.example/",
+    "https://c.example/",
+  ];
+  render(
+    <LinkPreviews
+      links={[a, b, c].map((url) => ({ url }))}
+      messageId="m"
+      registry={reader([entry("web", () => true, 100, Card)])}
+      onOpenLink={() => true}
+    />,
+  );
+  const shown = () =>
+    screen.getAllByRole("button").map((button) => button.textContent);
+  const settle = (url: string, content: LinkPreviewContent) =>
+    act(() => set.get(url)?.(content));
+  expect(shown()).toEqual([a, b, c]);
+  settle(a, "empty");
+  settle(b, "empty");
+  // A card still loading may yet find nothing, so the first empty one waits.
+  expect(shown()).toEqual([a, c]);
+  settle(c, "empty");
+  expect(shown()).toEqual([a]);
+  settle(c, "found");
+  expect(shown()).toEqual([c]);
+});
+
+it("leaves no card and no row once every card is blank or empty", () => {
+  const Card = ({ url, report }: LinkPreviewProps) => {
+    useLayoutEffect(
+      () => report?.(url.includes("/1") ? "found" : "empty"),
+      [report, url],
+    );
+    return <span hidden />;
+  };
+  render(
+    <LinkPreviews
+      links={[1, 2, 3].map((n) => ({ url: `https://a.example/${n}` }))}
+      messageId="m"
+      registry={reader([entry("web", () => true, 100, Card)])}
+      onOpenLink={() => true}
+    />,
+  );
+  const group = screen.getByRole("group", { name: "Link previews" });
+  expect(
+    [...group.children].map((card) => (card as HTMLElement).hidden),
+  ).toEqual([true, true, true]);
+  // Without data-drawn the group drops its margin and padding.
+  expect(group.hasAttribute("data-drawn")).toBe(false);
+});
+
+it("keeps an empty card that draws when the first empty one draws nothing", () => {
+  const [a, b] = ["https://a.example/", "https://b.example/"];
+  const Card = ({ url, report }: LinkPreviewProps) => {
+    useLayoutEffect(() => report?.("empty"), [report]);
+    return url === a ? <span hidden /> : <button type="button">{url}</button>;
+  };
+  const { container } = render(
+    <LinkPreviews
+      links={[a, b].map((url) => ({ url }))}
+      messageId="m"
+      registry={reader([entry("web", () => true, 100, Card)])}
+      onOpenLink={() => true}
+    />,
+  );
+  expect(
+    [
+      ...container.querySelectorAll<HTMLElement>("[data-link-preview-card]"),
+    ].map((card) => card.hidden),
+  ).toEqual([true, false]);
 });
 
 it("lets a card open its plugin's own target while its link opens as before", () => {
