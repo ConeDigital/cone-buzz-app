@@ -156,7 +156,7 @@ import { useSavedThreadDraft, useThreadDraft } from "./draft-places";
 import { useMissingThreadRoot } from "./missing-thread-roots";
 
 export type MessageLinkOrigin = Readonly<{
-  rootId: string;
+  rootId?: string;
   /** The view the row reads in, when it reads in one: the conversation, or
    * the thread with this root. An opening can become a dialog on it. */
   view?: Readonly<{ rootId?: string | undefined }> | undefined;
@@ -1925,6 +1925,7 @@ function AgentsMessageRow(props: MessageRowProps & { failure?: boolean }) {
     agentPubkeys,
     failure = false,
   } = props;
+  const view = useComposerScope();
   const flat = useMessageDensity() === "compact";
   const references = props.references ?? session;
   const [open, setOpen] = useState(false);
@@ -2189,6 +2190,14 @@ function AgentsMessageRow(props: MessageRowProps & { failure?: boolean }) {
       {props.day && <DayDivider createdAt={row.createdAt} />}
       <AgentResponsePreview
         name={author.name}
+        pubkey={author.pubkey}
+        canOpenProfile={props.canOpenLink}
+        openProfile={(target) =>
+          props.onOpenLink(target, {
+            rootId: row.threadRootId ?? row.id,
+            ...(view && { view: { rootId: view.rootId } }),
+          })
+        }
         bylineHint={
           <>
             <RemoteAgentHint
