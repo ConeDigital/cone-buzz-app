@@ -43,6 +43,11 @@ export const deviceSettings = (appearance: Appearance) =>
     workingPreviewSetting,
   ]);
 
+/** The exact literal union of registered Buzz device setting keys. */
+export type DeviceSettingKey = ReturnType<
+  ReturnType<typeof deviceSettings>["list"]
+>[number]["key"];
+
 /** Provides the registry to plugins as `deviceSettings`. Every plugin can
  * read and subscribe; only one whose runtime-issued owner carries the
  * manifest's `host.deviceSettingWrites` can `set`. */

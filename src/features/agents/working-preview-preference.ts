@@ -49,7 +49,7 @@ export function setWorkingPreviewPreference(enabled: boolean): void {
 }
 
 /** Listing working agents in a channel's activity card, as a device setting. */
-export const workingPreviewSetting: DeviceSetting = {
+export const workingPreviewSetting = {
   key: "sidebar.working_agents_in_previews",
   description:
     "Lists the agents working in a channel when you hover its sidebar row, beside its unread mentions and threads.",
@@ -63,4 +63,4 @@ export const workingPreviewSetting: DeviceSetting = {
   }),
   write: (value) => setWorkingPreviewPreference(value as boolean),
   subscribe,
-};
+} as const satisfies DeviceSetting;
