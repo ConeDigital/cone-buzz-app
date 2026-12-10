@@ -1,7 +1,10 @@
 import { createPortal } from "react-dom";
 import { ForwardDisclosure } from "./ForwardDisclosure";
 import { pastedForward } from "./forward-clipboard";
-import { usePluginComposerDefault } from "./composer-default";
+import {
+  pageComposerDefault,
+  usePluginComposerDefault,
+} from "./composer-default";
 import { ComposerForward, useComposerForward } from "./ComposerForward";
 import { draftEditorId, traceDraft } from "../../shared/draft-diagnostics";
 import {
@@ -580,12 +583,14 @@ function TargetComposer({
               {...props}
               ownerProvenance={ownerProvenance}
               heldSlot={hold.draftKey}
+              workspaceDefault={hold.composerDefault}
             />
           ) : (
             <Composer
               {...props}
               ownerProvenance={ownerProvenance}
               heldSlot={hold.draftKey}
+              workspaceDefault={hold.composerDefault}
             />
           )}
         </TargetOpenerProvider>
@@ -598,6 +603,8 @@ type OwnedComposerProps = MessageComposerProps & {
   ownerProvenance: boolean;
   /** The workspace's held slot, which only this editor may read. */
   heldSlot?: string | undefined;
+  /** The workspace's `composerDefault`, when this is its main composer. */
+  workspaceDefault?: string | undefined;
 };
 function PersonalComposer(props: OwnedComposerProps) {
   const { session, channelId, submission, agentFilter } = props;
@@ -705,6 +712,7 @@ function sameAttachmentSelection(
 
 function Composer({
   heldSlot,
+  workspaceDefault,
   session,
   extensions,
   scope,
@@ -722,7 +730,7 @@ function Composer({
   canOpenLink,
   threadRootId,
   sourceRootId,
-  threadSeed,
+  threadSeed: historySeed,
   replyParentId,
   mediaTargetUrl,
   replyContext,
@@ -825,14 +833,21 @@ function Composer({
   const host = fullSession(session);
   const agentChoices = inviteAgents || solo;
   // A top-level composer whose page supplies no default takes the first
-  // plugin's (see ComposerDefault), ahead of the viewer's latest message.
+  // plugin's (see ComposerDefault), ahead of the viewer's latest message. A
+  // workspace's main composer, thread or not, takes the workspace's instead.
+  const workspaceDefaults = useMemo(
+    () =>
+      workspaceDefault ? pageComposerDefault(workspaceDefault) : undefined,
+    [workspaceDefault],
+  );
+  const composerDefaults = workspaceDefaults ?? extensions?.composerDefaults;
   const pluginSeeds =
-    !!extensions?.composerDefaults &&
+    !!composerDefaults &&
     !pageDefaultMention &&
-    !threadRootId &&
+    (!!workspaceDefaults || !threadRootId) &&
     !submission;
   const pluginDefault = usePluginComposerDefault(
-    extensions?.composerDefaults,
+    composerDefaults,
     session,
     channelId,
     pluginSeeds,
@@ -840,6 +855,9 @@ function Composer({
     mentionRoster,
   );
   const defaultMention = pageDefaultMention ?? pluginDefault;
+  // Once that default can be tagged, it stands in for the thread's history
+  // seed, as it does for the channel window's.
+  const threadSeed = pluginSeeds && defaultMention ? undefined : historySeed;
   const recoveryKey = `${scope}:${draftKey}`;
   const sendPending = useBackgroundSendPending(session, recoveryKey);
   const [accepted, setAccepted] = useState(() => {
@@ -3313,6 +3331,9 @@ function Composer({
   // draft as a plugin's default last prefilled it (see ComposerDefault).
   const viewerEdited = useRef<string | undefined>(undefined);
   const pluginTag = useRef<string | undefined>(undefined);
+  // Whether that prefill came from the workspace's composerDefault, which
+  // still owns it after the workspace clears the value.
+  const workspaceTag = useRef(false);
   const seeding = useRef(false);
   const prefill = (apply: () => boolean) => {
     seeding.current = true;
@@ -3384,6 +3405,22 @@ function Composer({
     const tagged = valueRef.current.recipients;
     // An attachment is the viewer's content, as for the history seed.
     const attached = pluginSeeds && attachments.items.length > 0;
+    // A workspace's untouched prefill is withdrawn once the workspace clears
+    // its default, even where no plugin seeds the composer any longer.
+    if (
+      !pluginSeeds &&
+      workspaceTag.current &&
+      automatic &&
+      pluginTag.current === automaticTag.current &&
+      !attachments.items.length
+    ) {
+      workspaceTag.current = false;
+      if (tagged.length && !prefill(() => replaceRecipients([]))) return;
+      automaticTag.current = undefined;
+      pluginTag.current = undefined;
+      autoTagged.current = undefined;
+      return;
+    }
     // A plugin's untouched prefill follows its later answers while shown, and
     // is withdrawn when it no longer answers, so a later answer tags again.
     if (
@@ -3403,6 +3440,7 @@ function Composer({
         tagged.length === 1 && tagged[0]?.pubkey === seedMention.pubkey;
       if (!kept && !prefill(() => replaceRecipients([seedMention]))) return;
       pluginTag.current = automaticTag.current;
+      workspaceTag.current = !!workspaceDefaults;
       autoTagged.current = draftKey;
       return;
     }
@@ -3423,7 +3461,10 @@ function Composer({
           prefill(() => replaceRecipients([seedMention])))
       ) {
         autoTagged.current = draftKey;
-        if (pluginSeeds) pluginTag.current = automaticTag.current;
+        if (pluginSeeds) {
+          pluginTag.current = automaticTag.current;
+          workspaceTag.current = !!workspaceDefaults;
+        }
       }
       return;
     }
@@ -3459,7 +3500,10 @@ function Composer({
           ),
         )
       ) {
-        if (pluginSeeds) pluginTag.current = automaticTag.current;
+        if (pluginSeeds) {
+          pluginTag.current = automaticTag.current;
+          workspaceTag.current = !!workspaceDefaults;
+        }
         input.current?.setSelectionRange(
           valueRef.current.text.length,
           valueRef.current.text.length,
