@@ -381,6 +381,14 @@ export const fixturePlugins: readonly BundledPlugin[] = [
               compare: (a, b) => b.label.localeCompare(a.label),
             },
           ],
+          sortModifiers: [
+            {
+              id: "beta-first",
+              label: "Beta first",
+              compare: (a, b) =>
+                Number(b.id === "beta") - Number(a.id === "beta"),
+            },
+          ],
         });
       },
     },
