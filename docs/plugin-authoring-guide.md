@@ -294,6 +294,34 @@ if (result?.status === "available") {
 
 Equal recorded digests mean the catalogued revisions have the same package digest. They do not verify current file bytes or prove a common source, publisher, trust level, or version order.
 
+### Customize a thread-title gutter mark
+
+On hosts with `ctx.conversation.registerGutterMark`, a plugin can supply a kind
+badge and a Command/Control-click destination for a thread-title message.
+Feature-detect the method for older hosts:
+
+```tsx
+ctx.conversation.registerGutterMark?.({
+  id: "task",
+  title: "Task",
+  matches: (message) => isTaskRoot(message),
+  badge: TaskIcon,
+  open: (message) => openTask(message),
+});
+```
+
+Among active matching contributions, the lowest contribution key
+(`pluginId/id`) wins, regardless of activation order. The viewer must choose
+**Gutter marks** in the channel menu; contributions do not make other messages eligible.
+Single marks and each hover row show the kind badge. `open` only runs on a
+modified click on a single mark. Return `true` after opening the destination.
+Other results fall back to the host thread. Clicking a hover row opens its
+thread. Without a matching contribution, the host uses its thread badge and
+thread destination.
+
+The optional `ctx.conversation.ui.SubtaskIcon` supplies the host's decorative
+subtask badge; check it before use on older hosts.
+
 ### Route a message link to your page
 
 A versioned page route can define `route.resolveMessageLink(link, signal)`.

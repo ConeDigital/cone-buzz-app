@@ -1,5 +1,11 @@
 // FOUNDATION: Shared conversation UI and plugin-owned tools/renderers; never another data owner.
-import type { ComponentType, ReactNode } from "react";
+import type {
+  ComponentType,
+  ForwardRefExoticComponent,
+  ReactNode,
+} from "react";
+import { SubtaskIcon } from "../../shared/design-system/icons";
+import type { IconProps } from "../../shared/design-system/icons/createDecorativeIcon";
 import {
   EmbeddedConversation,
   EmbeddedThread,
@@ -41,6 +47,7 @@ import type {
   LinkRenderer,
   LinkPreviewRenderer,
   LinkPreviewSettings,
+  GutterMark,
   MessageRenderer,
   IdentityMark,
   DetailsPolicy,
@@ -103,6 +110,9 @@ export type Conversation = {
   registerAttachment(renderer: AttachmentRenderer): void;
   messages: ContributionReader<MessageRenderer>;
   registerMessage(renderer: MessageRenderer): void;
+  gutterMarks?: ContributionReader<GutterMark>;
+  /** Optional on older hosts: plugins feature-detect before registering. */
+  registerGutterMark?(mark: GutterMark): void;
   accessories: ContributionReader<ComposerAccessory>;
   registerAccessory(accessory: ComposerAccessory): void;
   tools: ContributionReader<ComposerTool>;
@@ -141,6 +151,8 @@ export type Conversation = {
    * composer's checks. Rejects when the session can't send it. */
   publish(session: RelaySession, message: OutgoingMessage): Promise<string>;
   ui: {
+    /** Decorative task badge; absent on hosts from before gutter contributions. */
+    readonly SubtaskIcon?: ForwardRefExoticComponent<IconProps> | undefined;
     /** Host member picker, with optional plugin-owned actions, settings and link. */
     MembersDialog: ComponentType<ChannelMembersDialogProps>;
     /** Signed General access editor with optional resource wording and policy. */
@@ -247,6 +259,8 @@ export class ConversationService extends Service implements Conversation {
   // no field holds the full list.
   declare readonly messages: ContributionReader<MessageRenderer>;
   private readonly messageEntries;
+  readonly gutterMarks;
+  private readonly gutterMarkEntries;
   readonly tools;
   readonly accessories;
   private readonly accessoryEntries;
@@ -319,6 +333,12 @@ export class ConversationService extends Service implements Conversation {
         return owner && isBundledOwner(owner) ? allMessages : pluginMessages;
       },
     });
+    const gutterMarks = createContributions<GutterMark>(ctx);
+    this.gutterMarkEntries = gutterMarks;
+    this.gutterMarks = {
+      snapshot: gutterMarks.snapshot,
+      subscribe: gutterMarks.subscribe,
+    };
     const accessories = createContributions<ComposerAccessory>(ctx);
     this.accessoryEntries = accessories;
     this.accessories = {
@@ -411,6 +431,7 @@ export class ConversationService extends Service implements Conversation {
       return Provided ? <Provided {...props} /> : null;
     };
     this.ui = {
+      SubtaskIcon,
       MembersDialog: ChannelMembersDialog,
       GeneralAccess: ChannelGeneralAccess,
       DocumentEditor,
@@ -559,6 +580,22 @@ export class ConversationService extends Service implements Conversation {
       throw new Error("A message renderer's ownsSurface must be a boolean");
     this.messageEntries.register(this.ctx, value);
   }
+  registerGutterMark(value: GutterMark) {
+    if (
+      !value ||
+      typeof value.id !== "string" ||
+      !/^[a-z0-9][a-z0-9._-]*$/.test(value.id) ||
+      typeof value.title !== "string" ||
+      !value.title.trim() ||
+      typeof value.matches !== "function" ||
+      !gutterComponent(value.badge) ||
+      (value.open !== undefined && typeof value.open !== "function")
+    )
+      throw new Error(
+        "A gutter mark needs an id, title, matcher and badge, with an optional open handler",
+      );
+    this.gutterMarkEntries.register(this.ctx, value);
+  }
   registerAccessory(value: ComposerAccessory) {
     validate(value);
     if (
@@ -687,4 +724,16 @@ export class ConversationService extends Service implements Conversation {
     fullTimestamp: formatFullTimestamp,
     relativeTimestamp,
   });
+}
+
+// Host icons are forwardRef components; plugins may also memoize their badge.
+function gutterComponent(value: unknown) {
+  return (
+    typeof value === "function" ||
+    (typeof value === "object" &&
+      value !== null &&
+      "$$typeof" in value &&
+      (value.$$typeof === Symbol.for("react.forward_ref") ||
+        value.$$typeof === Symbol.for("react.memo")))
+  );
 }
