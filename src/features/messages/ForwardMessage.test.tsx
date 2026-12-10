@@ -269,7 +269,11 @@ function setup({
       }),
     },
     profiles: { snapshot: () => profiles, subscribe: () => () => {} },
-    agentChoices: { snapshot: () => choices, subscribe: () => () => {} },
+    agentChoices: {
+      snapshot: () => choices,
+      subscribe: () => () => {},
+      retain: () => () => {},
+    },
     media: (url: string) => url,
     thread: () => {
       const snapshot = unavailable
@@ -814,7 +818,8 @@ it.each([true, false])(
   async (selectedAgent) => {
     const user = userEvent.setup();
     const { directMessages, messages, choices, profiles } = setup();
-    choices.identities = [{ pubkey: recipient, managed: true }];
+    // Owned, but run by another machine's app.
+    choices.identities = [{ pubkey: recipient, managed: false }];
     directMessages.people.mockResolvedValue({
       people: [
         {
