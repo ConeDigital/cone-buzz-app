@@ -243,7 +243,12 @@ import {
   StillHeld,
   useReplyHold,
 } from "./reply-hold";
-import { ScheduleSend, useScheduledEditRequest } from "./ScheduleSend";
+import {
+  ComposerScheduledBar,
+  requestScheduledEdit,
+  ScheduleSend,
+  useScheduledEditRequest,
+} from "./ScheduleSend";
 import { formatDue } from "../../bundled/reminders/model";
 import { foldMessages } from "../relay/fold";
 import {
@@ -1064,6 +1069,14 @@ function Composer({
   // subscribe only while they could seed. Nothing is loaded here: the host
   // owns the window.
   const presented = active && shown;
+  const presentedRef = useRef(presented);
+  presentedRef.current = presented;
+  useEffect(
+    () => () => {
+      presentedRef.current = false;
+    },
+    [],
+  );
   useShowingDraft(scope, draftKey, presented);
   const seeking =
     seedsFromWindow &&
@@ -4174,8 +4187,37 @@ function Composer({
               });
           // No row appears until it is sent, so there is no id to report.
           return main.scheduledSends.schedule(template, at).then(
-            () => {
-              notify(`Message scheduled for ${formatDue(at)}`, "success");
+            (id) => {
+              notify(`Message scheduled for ${formatDue(at)}`, "success", {
+                label: "Edit",
+                onClick: () => {
+                  const scheduled = main.scheduledSends;
+                  const item = scheduled
+                    ?.snapshot()
+                    .schedules.find((entry) => entry.id === id);
+                  if (
+                    !scheduled?.limits.accepting ||
+                    !item ||
+                    item.state !== "pending" ||
+                    item.unconfirmed ||
+                    !item.message
+                  ) {
+                    notify(
+                      "This scheduled message can no longer be edited.",
+                      "info",
+                    );
+                    return;
+                  }
+                  requestScheduledEdit(item);
+                  if (!presentedRef.current)
+                    onOpenLink?.(
+                      conversationLink(
+                        item.channelId ?? channelId,
+                        item.rootId,
+                      ),
+                    );
+                },
+              });
               return "";
             },
             (error: unknown) => {
@@ -4829,6 +4871,22 @@ function Composer({
           <OutsideReferenceNotice people={namedOnly} place={outsidePlace} />
         ) : null}
         {active && <ComposerRecoveryNotice recovery={session.recovery} />}
+        {active &&
+          !editing.target &&
+          !replacing &&
+          schedulingSession?.scheduledSends && (
+            <ComposerScheduledBar
+              scheduled={schedulingSession.scheduledSends}
+              session={schedulingSession}
+              scope={scope}
+              onOpenLink={(url) => onOpenLink?.(url) ?? false}
+              channelId={channelId}
+              {...(threadRootId
+                ? { rootId: sourceRootId ?? threadRootId }
+                : {})}
+              notify={(title) => notify(title, "success")}
+            />
+          )}
         <form
           ref={form}
           className={styles.composer}
@@ -5391,17 +5449,13 @@ function Composer({
                   trailing={
                     !editing.target ? (
                       <>
-                        {schedulingSession?.scheduledSends && (
+                        {!replacing && schedulingSession?.scheduledSends && (
                           <ScheduleSend
                             scheduled={schedulingSession.scheduledSends}
-                            session={schedulingSession}
-                            scope={scope}
-                            onOpenLink={(url) => onOpenLink?.(url) ?? false}
                             channelId={channelId}
                             {...(threadRootId
                               ? { rootId: sourceRootId ?? threadRootId }
                               : {})}
-                            notify={(title) => notify(title, "success")}
                             disabled={
                               disabled ||
                               replyHeld ||
