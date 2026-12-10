@@ -1,5 +1,5 @@
 import { test, expect } from "./fixture.mjs";
-import { frames, open, settle, wheel } from "./timeline.mjs";
+import { frames, open, settle, threadReads, wheel } from "./timeline.mjs";
 import { generateSecretKey, getPublicKey, finalizeEvent } from "nostr-tools";
 import { animationsSettled } from "./animations.mjs";
 import { markAllRead } from "./reading.mjs";
@@ -309,7 +309,9 @@ test("thread preserves bottom and reading position through activity and composer
   const root = app.histories
     .get("primary/alpha")
     .find((row) => row.content.startsWith("Thread root"));
-  for (let i = 0; i < 30; i++) app.reply(root.id, false, false);
+  const replies = Array.from({ length: 30 }, () =>
+    app.reply(root.id, false, false),
+  );
   await open(page, app);
   await markAllRead(page);
   await expect.poll(() => app.relay.hasRoute("primary", "observer")).toBe(true);
@@ -317,6 +319,7 @@ test("thread preserves bottom and reading position through activity and composer
   const rootRow = page.locator(
     `[data-channel-timeline] [data-message-id="${root.id}"]`,
   );
+  const reads = threadReads(page, root.id);
   await rootRow.hover();
   await rootRow.getByRole("button", { name: /^View thread:/ }).click();
   const thread = page.getByRole("complementary", {
@@ -344,7 +347,20 @@ test("thread preserves bottom and reading position through activity and composer
     animationsSettled(row.locator("[data-message-activity]"));
   const left = (row) =>
     expect(row.locator("[data-message-activity]")).toHaveCount(0);
-  await expect(history.locator("[data-message-id]")).toHaveCount(33);
+  // The first window leaves less than a screen above the reader, so the rest
+  // is read behind them. Start once the app has the older page that holds
+  // the oldest added reply and the reader is at rest on the latest.
+  await expect
+    .poll(() =>
+      reads.some(
+        ({ filter, ids }) =>
+          filter.until !== undefined && ids?.includes(replies[0].id),
+      ),
+    )
+    .toBe(true);
+  await expect(
+    history.locator(`[data-message-id="${replies.at(-1).id}"]`),
+  ).toBeInViewport();
   await expect.poll(gap).toBeLessThan(4);
   await settled();
 
