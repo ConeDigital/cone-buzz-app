@@ -130,6 +130,10 @@ if (typeof ctx.notifications?.dockBadge === "function") {
 
 Agent tool names match `/^[a-z][a-z0-9_]{0,63}$/` and are unique across plugins; prefix them with your plugin. Changing a tool's name, description or schema restarts some agent sessions. `addInstructions` text is sent on every turn, so keep it short.
 
+Use `ctx.agents.registerMentionContext?.({ id, note })` to add a private note when an owner’s signed mention starts a turn at a channel root. `note({ agent, communityOrigin, channel, event })` reads local state and returns text or `undefined` synchronously. Buzz calls it after admission when the harness takes the turn’s notes. It caps the combined startup notes at 2,000 characters. Match the exact agent, community, channel, and `event.id`. Keep the callback free of I/O and side effects.
+
+An in-memory Retry can read the startup note if the harness never took it or returned it because the prompt did not start. Buzz does not save startup notes, so a turn resumed after a reload has no startup note, even if the reload interrupted it before the harness took the notes. Replies and turns that land in an existing thread skip the hook. Solo chats, DMs, system channels, and channels with an unconfirmed roster or an unknown type also skip it.
+
 In a Solo region, check `ctx.soloNavigation.independentWorkspaces === true`
 before registering a source without `composeWorkspaces: true` when you want
 native `ui.Workspace` controls and `openWorkspace` selection routing while
