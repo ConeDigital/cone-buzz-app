@@ -480,7 +480,7 @@ export function useConversationTabs({
   const panelContext = (entry: Opening) => ({
     channelId: entry.channelId,
     ...(entry.rootId && { rootId: entry.rootId }),
-    canOpen: (target: string) => !!panels.resolve(target),
+    canOpen: canOpenLink,
     open: (target: string) => {
       if (!panelActive(entry)) return false;
       const next = panels.resolve(target);
@@ -1158,6 +1158,7 @@ export function useConversationTabs({
             pane={main ? "main" : "side"}
             panel={entry.panel}
             contentKey={panelContentTarget(entry)}
+            opening={entry}
             target={entry.target}
             context={panelContext(entry)}
             channelContext={entry.channelContext}
