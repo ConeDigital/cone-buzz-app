@@ -76,8 +76,8 @@ if that desktop app is up and running.
   choose **See all** to browse them in the sidebar. Opening a conversation keeps
   that card's list open. Use **Back** or press **Escape** in the list to return
   to the main sidebar.
-- **Threads and tabs**: threads, profiles and link panels open by default as a
-  sheet over the conversation's message box; Back or **X** closes it. **Move to
+- **Threads and tabs**: threads, Canvas, profiles and link panels open by default
+  as a sheet over the conversation's message box; Back or **X** closes it. **Move to
   side panel** on the sheet moves its content into a tab on the right. To open them as tabs
   instead, set **Settings → Appearance → Open threads in** to **Side pane** or
   **Main pane**. A thread opened from the side pane, as from a link in a thread
@@ -86,8 +86,15 @@ if that desktop app is up and running.
   conversation to a thread in another channel opens that thread over the
   conversation you are in. The channel's name at the top of a thread shown
   outside its channel goes to that channel at the thread's first message,
-  with the thread closed. Calls, canvases and apps always open as tabs on the
+  with the thread closed. Calls and apps always open as tabs on the
   right.
+- **Canvas**: a channel with Canvas content shows **View canvas** in its
+  header. Use **Channel actions → View canvas** to start one. Choose **Editing**
+  for formatting tools. In Editing, toggle **Markdown source** to edit the
+  Markdown directly.
+  Open the dropdown beside the mode selector to choose a saved version.
+  Review the changes and choose **Restore** to publish that version immediately.
+  The version you replaced stays in history.
 - **Longer agent messages**: an agent can send a longer write-up, which shows
   as its opening summary; **Show more** expands it in place and **Show less**
   folds it. The latest one from your own agent in a channel or thread opens in
