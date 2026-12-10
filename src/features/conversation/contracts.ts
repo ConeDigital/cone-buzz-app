@@ -201,6 +201,12 @@ export type LinkPreviewProps = Readonly<{
    * preview, and rejects with an `Error` if the message has changed so that the
    * link is no longer there as drawn. */
   dismiss?: (() => Promise<void>) | undefined;
+  /** The slot the host draws the card in, present only when its renderer
+   * sets `rail`. `small` is 58px tall at the default text size, scaling
+   * with it, and at most 24rem wide, narrowing with the column: a 40px tile,
+   * a one-line title and one caption line, as `ui.SmallCard` draws them.
+   * Absent on hosts that predate it. */
+  size?: "small" | undefined;
 }>;
 /** What a link preview has to show: `empty` when it adds nothing the link
  * doesn't already say, `loading` until it knows. */
@@ -214,8 +220,9 @@ export type LinkPreviewStatus = "checking" | "ready" | "needs-setup";
 /** A card below a message for one of its links. The lowest `order` among
  * matches draws it, so a plugin can claim its own URLs ahead of the default
  * web card; a component that renders nothing, or only hidden elements, leaves
- * the link without a card and takes no place among the three shown before the
- * rest fold. Draw a placeholder while loading, so a card keeps its place.
+ * the link without a card: the card is hidden and takes no space in the rail,
+ * though its link still counts toward the five a message previews. Draw a
+ * placeholder while loading, so a card keeps its place.
  * Links written `<url>`, in code, or naming an attachment get no card.
  *
  * With `drafts`, the card also previews the link while it is still in the
@@ -236,6 +243,14 @@ export type LinkPreviewRenderer = Readonly<{
   subscribe?: ((listener: () => void) => () => void) | undefined;
   /** The id of a Settings card this plugin registers, where setup happens. */
   settings?: string | undefined;
+  /** Opts the cards into the message's preview rail, like strict mode: the
+   * host gives every card the same fixed slot, clips whatever draws past it
+   * and passes `size`. The card fills the slot (`width: 100%; height: 100%`),
+   * is its final size on the first frame, keeps one line of title and one of
+   * caption, and leaves the top-right 28px square to the remove control when
+   * `dismiss` is present. `ui.SmallCard` follows all of this. Without `rail`,
+   * the card keeps the size it draws itself. Hosts that predate it ignore it. */
+  rail?: true | undefined;
 }> &
   (
     | Readonly<{
