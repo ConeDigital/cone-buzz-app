@@ -691,8 +691,11 @@ computer running Buzz, then select **Retry upload**.
 - **Buzz needs a newer version of macOS**: the Mac's web engine is older than
   Safari 17.4. Install every update in Software Update, including Safari on
   macOS 12 or 13, then reopen Buzz.
-- **Having trouble connecting**: Buzz keeps retrying, and saved conversations
-  stay readable meanwhile.
+- **Having trouble connecting**: the conversation you have open says so in a
+  small line above its message box. The same line shows in the sidebar list,
+  in a conversation that is still loading and on Messages with nothing
+  selected, when those can't load. Buzz keeps retrying on its own, and saved
+  conversations stay readable meanwhile.
 - **Refused by a community**: the notice says what to do, such as sign in,
   switch accounts, or ask an admin for access.
 - **Asked to sign in again after a wake or a short outage**: if Buzz couldn't
