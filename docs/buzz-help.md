@@ -226,7 +226,8 @@ if that desktop app is up and running.
   written as `<https://…>`, or `[label](<https://…>)`, gets no preview. **Link
   previews** draws a card for each linked web page, not links straight to files; your Buzz reads the
   page, so the site sees your IP. A message previews its first five such
-  links; the rest stay plain links.
+  links; the rest stay plain links. A message's files and voice notes sit in
+  the same row, after its link cards; its images and videos stay below.
   A page with no description or image, such as a sign-in wall, gets a card
   only when no other link in the message has a fuller one.
   Turn it off in **Settings → Plugins**. A preview plugin can offer a × that

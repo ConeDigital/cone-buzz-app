@@ -1717,18 +1717,23 @@ it("copies a selection across media without its disclosure label", () => {
     media: (url) =>
       url === gif ? url : `/api/relay/media?url=${encodeURIComponent(url)}`,
   });
+  // Files sit in the rail above the media, so the selection ends after it.
+  const media = screen
+    .getByRole("button", { name: "Hide image" })
+    .closest("[data-message-attachments]");
+  if (!media) throw new Error("media attachments missing");
   const copy = (format: Parameters<typeof serializeSelection>[1] = "text") => {
     const selection = document.getSelection();
     if (!selection) throw new Error("jsdom selection missing");
     const range = document.createRange();
     range.setStart(screen.getByText("Root"), 0);
-    range.setEndAfter(screen.getByText("1 KB"));
+    range.setEndAfter(media);
     selection.removeAllRanges();
     selection.addRange(range);
     return serializeSelection(selection, format);
   };
   try {
-    expect(copy()).toBe(`Root\n${gif}\nnotes.txt`);
+    expect(copy()).toBe(`Root\nnotes.txt\n${gif}`);
     expect(copy("markdown")).not.toContain("Hide image");
     expect(copy("html")).not.toContain("Hide image");
     fireEvent.click(screen.getByRole("button", { name: "Hide image" }));
@@ -3196,7 +3201,7 @@ it.each([
   );
 });
 
-it("preserves interleaved file order and counts unavailable images but not unsafe URLs", () => {
+it("keeps the image runs a file splits, moves the file to the rail, and counts unavailable images but not unsafe URLs", () => {
   const html = renderToStaticMarkup(
     <MessageRow
       row={{
@@ -3237,15 +3242,15 @@ it("preserves interleaved file order and counts unavailable images but not unsaf
   expect(document.body.textContent).not.toContain("1 image");
   expect(html).toContain("Image unavailable");
   expect(html).not.toContain("javascript:");
-  expect(html.indexOf('href="https://image.test/first.png"')).toBeLessThan(
-    html.indexOf('href="https://files.test/notes.md"'),
-  );
+  const rail = html.indexOf('aria-label="Attachments"');
+  expect(rail).toBeGreaterThan(-1);
+  expect(rail).toBeLessThan(html.indexOf('href="https://files.test/notes.md"'));
   expect(html.indexOf('href="https://files.test/notes.md"')).toBeLessThan(
-    html.indexOf('href="https://image.test/last.png"'),
+    html.indexOf('href="https://image.test/first.png"'),
   );
 });
 
-it("keeps audio and video players between their original image runs", () => {
+it("keeps video between its image runs and moves audio to the rail", () => {
   const html = renderToStaticMarkup(
     <MessageRow
       row={{
@@ -3282,8 +3287,11 @@ it("keeps audio and video players between their original image runs", () => {
     'href="/api/relay/media?url=https%3A%2F%2Fimage.test%2Flast.png"',
   );
   expect(first).toBeGreaterThan(-1);
-  expect(first).toBeLessThan(html.indexOf("<audio"));
-  expect(html.indexOf("<audio")).toBeLessThan(html.indexOf("<video"));
+  expect(html.indexOf('aria-label="Attachments"')).toBeLessThan(
+    html.indexOf("<audio"),
+  );
+  expect(html.indexOf("<audio")).toBeLessThan(first);
+  expect(first).toBeLessThan(html.indexOf("<video"));
   expect(html.indexOf("<video")).toBeLessThan(last);
 });
 
@@ -4346,9 +4354,7 @@ it.each(["image", "file"] as const)(
         />,
       );
       const bubble = container.querySelector("[class*=messageBubble]");
-      const attachments = container.querySelector(
-        "[class*=messageAttachments]",
-      );
+      const attachments = container.querySelector("[data-message-attachments]");
       expect(bubble).toHaveTextContent("Photo caption");
       expect(attachments).not.toBeNull();
       expect(bubble?.contains(attachments)).toBe(false);
