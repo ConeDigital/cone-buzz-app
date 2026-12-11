@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { PluginRuntime } from "../../plugins/runtime";
 import { ConversationService } from "./service";
 import { SettingsCardsService } from "../settings/service";
+import { PanelsService } from "../panels/service";
 import { ChannelMembersDialog } from "../../bundled/channels/ChannelMembersDialog";
 import { ChannelGeneralAccess } from "../../bundled/channels/ChannelGeneralAccess";
 import { DocumentEditor } from "../messages/DocumentEditor";
@@ -50,6 +51,7 @@ it("registers both surfaces under the injecting plugin scope, removes and replac
     inject: ["conversation"],
     apply(ctx) {
       const conversation = ctx.conversation;
+      expect(conversation.messageOpenActions).toBe(true);
       expect(conversation.ui.MembersDialog).toBe(ChannelMembersDialog);
       expect(conversation.ui.GeneralAccess).toBe(ChannelGeneralAccess);
       expect(conversation.ui.DocumentEditor).toBe(DocumentEditor);
@@ -253,6 +255,46 @@ it("bundled Links registers, withdraws, and restores a fresh renderer", async ()
   expect(h.service.links.snapshot()[0]?.revision).toBe("two");
 });
 
+it("accepts a boolean ownsSurface on a message renderer and rejects anything else", async () => {
+  const h = harness({
+    inject: ["conversation"],
+    apply(ctx) {
+      const base = { title: "Card", matches: () => true, component: Component };
+      for (const ownsSurface of ["true", 1, null, {}])
+        expect(() =>
+          ctx.conversation.registerMessage({
+            ...base,
+            id: "bad",
+            ownsSurface,
+          } as never),
+        ).toThrow("ownsSurface");
+      ctx.conversation.registerMessage({ ...base, id: "plain" });
+      ctx.conversation.registerMessage({
+        ...base,
+        id: "boxed",
+        ownsSurface: false,
+      });
+      ctx.conversation.registerMessage({
+        ...base,
+        id: "owned",
+        ownsSurface: true,
+      });
+    },
+  });
+  h.runtime.reconcile([h.plugin]);
+  await vi.waitFor(() =>
+    expect(
+      h.service.messages
+        .snapshot()
+        .map((entry) => [entry.id, entry.ownsSurface]),
+    ).toEqual([
+      ["plain", undefined],
+      ["boxed", false],
+      ["owned", true],
+    ]),
+  );
+});
+
 it("rejects a link renderer order that is neither a number nor a function", async () => {
   const h = harness({
     inject: ["conversation"],
@@ -398,6 +440,40 @@ it("registers a send gate with only an id and hold, and withdraws it with its pl
   h.runtime.reconcile([]);
   await vi.waitFor(() =>
     expect(h.service.sendGates.snapshot()).toHaveLength(0),
+  );
+});
+
+it("registers a details policy and withdraws it with its plugin", async () => {
+  const h = harness({
+    inject: ["conversation"],
+    apply(ctx) {
+      expect(() =>
+        ctx.conversation.registerDetailsPolicy({
+          id: "solo",
+          title: "Solo",
+        } as never),
+      ).toThrow("id, title and opensByDefault");
+      expect(() =>
+        ctx.conversation.registerDetailsPolicy({
+          id: "Bad id",
+          title: "Solo",
+          opensByDefault: () => true,
+        }),
+      ).toThrow("id, title and opensByDefault");
+      ctx.conversation.registerDetailsPolicy({
+        id: "solo",
+        title: "Solo",
+        opensByDefault: () => true,
+      });
+    },
+  });
+  h.runtime.reconcile([h.plugin]);
+  await vi.waitFor(() =>
+    expect(h.service.detailsPolicies.snapshot()).toHaveLength(1),
+  );
+  h.runtime.reconcile([]);
+  await vi.waitFor(() =>
+    expect(h.service.detailsPolicies.snapshot()).toHaveLength(0),
   );
 });
 
@@ -641,6 +717,36 @@ it("retires plugin chat menu contributions when their plugin is disabled", async
   await vi.waitFor(() =>
     expect(h.service.chatMenus.snapshot()).toHaveLength(0),
   );
+});
+
+it("lets link previews observe matched panels without exposing panel registration or opening", async () => {
+  const root = new Context();
+  root.provide("pluginStatus", {
+    isActive: () => true,
+    subscribe: () => () => {},
+  });
+  new PanelsService(root);
+  const service = new ConversationService(root);
+  cleanups.push(() => root.fiber.dispose());
+  expect(service.linkPanels).not.toHaveProperty("register");
+  expect(service.linkPanels).not.toHaveProperty("handleOpenRequests");
+  const url = "https://docs.example/guide";
+  const listener = vi.fn();
+  const stop = service.linkPanels?.subscribe(listener);
+  const fiber = root
+    .extend({ pluginOwner: { id: "docs", revision: "one" } })
+    .plugin((ctx) => {
+      ctx.panels.register({
+        id: "guide",
+        title: "Guide",
+        matches: (target) => target === url,
+        component: () => null,
+      });
+    });
+  await fiber.await();
+  expect(listener).toHaveBeenCalled();
+  expect(service.linkPanels?.resolve(url)?.key).toBe("docs/guide");
+  stop?.();
 });
 
 it("reports which plugin Settings cards a link preview setup card can open", async () => {
