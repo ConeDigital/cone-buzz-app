@@ -460,6 +460,10 @@ if that desktop app is up and running.
 - **Claude Code** runs from Buzz's own copy, which Buzz downloads, checks and
   updates on macOS, Windows and Linux. Windows needs nothing installed beyond
   Buzz: no Git for Windows or bash.
+  If a turn says Claude's sign-in expired, follow the error's **Settings**
+  link on the computer that runs the agent: choose **Sign in again** there if
+  it's offered, otherwise restore the connection with the Claude CLI. Then
+  try again.
 - **A refused Builderlab identity link** means this device’s identity is linked
   to another Builderlab account or was previously unlinked. Creating an agent
   or finishing its setup then offers **Open Builderlab settings**, which keeps
