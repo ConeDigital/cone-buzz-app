@@ -8628,6 +8628,24 @@ it.each([undefined, "root"])(
   },
 );
 
+it("removes a mention from its own chip without leaving the draft", async () => {
+  const h = mount();
+  act(() => {
+    h.commands().insertMention(first);
+    h.commands().insertText("hello");
+  });
+  h.input().focus();
+  // The chip keeps its name; its remove button is reachable beside it.
+  expect(
+    within(h.input()).getByRole("img", { name: "Person Honey" }),
+  ).toBeVisible();
+  await h.user.click(
+    within(h.input()).getByRole("button", { name: "Remove mention Honey" }),
+  );
+  expect(h.input()).toHaveValue("hello");
+  expect(h.input()).toHaveFocus();
+});
+
 it("restores live profile avatars with one removal control per exact recipient", async () => {
   const h = mount();
   const media = vi
@@ -10187,8 +10205,14 @@ it.each([undefined, "root"])(
     expect(
       within(h.input()).getAllByRole("img", { name: "Agent Honey" }),
     ).toHaveLength(1);
+    // Nothing in the draft takes a tab stop or a tooltip; a chip's remove
+    // button is pointer-only.
     expect(
-      h.input().querySelector("button, a, [tabindex], [title]"),
+      h
+        .input()
+        .querySelector(
+          "button:not(.inline-chip-remove), a, [tabindex]:not(.inline-chip-remove), [title]",
+        ),
     ).toBeNull();
     h.retarget({ channelId: "other" });
     expect(h.input()).toHaveValue("");
@@ -16986,46 +17010,84 @@ for (const [title, pill] of [
   ["the pill's only agent", ["Bea"]],
   ["one of the pill's agents", ["Bea", "Ada"]],
 ] as const)
-  it(`removing ${title} from the tag opening the draft leaves only the other tag`, async () => {
-    const third = "f".repeat(64);
-    const cam = { pubkey: third, name: "Cam" };
-    const agentsByName = {
-      Ada: { pubkey: first.pubkey, name: "Ada" },
-      Bea: { pubkey: second.pubkey, name: "Bea" },
-    };
-    writeView("scope", "draft:channel", {
-      text: "@Bea please ask @Cam",
-      recipients: [
-        { pubkey: second.pubkey, name: "Bea", start: 0, end: 4 },
-        { ...cam, start: 16, end: 20 },
-      ],
+  for (const via of ["menu", "chip"] as const)
+    it(`removing ${title} from the tag opening the draft (${via}) leaves only the other tag`, async () => {
+      const third = "f".repeat(64);
+      const cam = { pubkey: third, name: "Cam" };
+      const agentsByName = {
+        Ada: { pubkey: first.pubkey, name: "Ada" },
+        Bea: { pubkey: second.pubkey, name: "Bea" },
+      };
+      writeView("scope", "draft:channel", {
+        text: "@Bea please ask @Cam",
+        recipients: [
+          { pubkey: second.pubkey, name: "Bea", start: 0, end: 4 },
+          { ...cam, start: 16, end: 20 },
+        ],
+      });
+      writeView(
+        "scope",
+        "draft:channel:agents",
+        pill.map((name) => agentsByName[name]),
+      );
+      const { h, bea, sendingTo } = mountSoloAgents({
+        members: [first.pubkey, second.pubkey, third],
+        unpicked: true,
+      });
+      h.setLibrary([first, second, cam]);
+      h.setProfiles(
+        new Map([
+          [first.pubkey, { name: "Ada", isAgent: true }],
+          [second.pubkey, { name: "Bea", isAgent: true }],
+          [third, { name: "Cam", isAgent: true }],
+        ]),
+      );
+      expect(sendingTo("Bea, Cam")).toBeInTheDocument();
+      // A chip's own X removes the agent just as the menu does.
+      if (via === "chip")
+        await h.user.click(
+          within(h.input()).getByRole("button", { name: "Remove mention Bea" }),
+        );
+      else act(() => h.commands().audience?.toggle(bea));
+      expect(h.input()).toHaveValue("please ask @Cam");
+      // Bea leaves the pill too, and no agent the pill kept out comes back.
+      expect(sendingTo("Cam")).toBeInTheDocument();
+      h.submit();
+      await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+      expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([third]);
     });
-    writeView(
-      "scope",
-      "draft:channel:agents",
-      pill.map((name) => agentsByName[name]),
-    );
-    const { h, bea, sendingTo } = mountSoloAgents({
-      members: [first.pubkey, second.pubkey, third],
-      unpicked: true,
-    });
-    h.setLibrary([first, second, cam]);
-    h.setProfiles(
-      new Map([
-        [first.pubkey, { name: "Ada", isAgent: true }],
-        [second.pubkey, { name: "Bea", isAgent: true }],
-        [third, { name: "Cam", isAgent: true }],
-      ]),
-    );
-    expect(sendingTo("Bea, Cam")).toBeInTheDocument();
-    act(() => h.commands().audience?.toggle(bea));
-    expect(h.input()).toHaveValue("please ask @Cam");
-    // Bea leaves the pill too, and no agent the pill kept out comes back.
-    expect(sendingTo("Cam")).toBeInTheDocument();
-    h.submit();
-    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
-    expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([third]);
+
+it("a lone opening tag's X unchecks that agent from a pill of several", async () => {
+  writeView("scope", "draft:channel", {
+    text: "@Bea hi",
+    recipients: [{ pubkey: second.pubkey, name: "Bea", start: 0, end: 4 }],
   });
+  writeView("scope", "draft:channel:agents", [
+    { pubkey: first.pubkey, name: "Ada" },
+    { pubkey: second.pubkey, name: "Bea" },
+  ]);
+  const { h, sendingTo } = mountSoloAgents({
+    members: [first.pubkey, second.pubkey],
+    unpicked: true,
+  });
+  h.setLibrary([first, second]);
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Ada", isAgent: true }],
+      [second.pubkey, { name: "Bea", isAgent: true }],
+    ]),
+  );
+  expect(sendingTo("Bea")).toBeInTheDocument();
+  await h.user.click(
+    within(h.input()).getByRole("button", { name: "Remove mention Bea" }),
+  );
+  expect(h.input()).toHaveValue("hi");
+  // Bea leaves the pill with her tag, so the pill does not bring her back.
+  expect(sendingTo("Ada")).toBeInTheDocument();
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([first.pubkey]);
+});
 
 it("unchecking the pill's only agent, which the text also tags, changes nothing", async () => {
   writeView("scope", "draft:channel", {

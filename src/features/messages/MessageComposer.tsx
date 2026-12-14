@@ -4829,15 +4829,19 @@ function Composer({
   const voiceCommands = useLatestCallbacks({ capture: voice.begin });
   const queuedCommands = useLatestCallbacks({ onEdit: startQueuedEdit });
   const leadingCommands = useLatestCallbacks({
-    removeAddressed: (pubkey: string) => {
-      const person = addressed.find((item) => item.pubkey === pubkey);
-      if (!person) return;
-      audience?.toggle(person);
-      // The removed avatar took focus with it; typing resumes in the draft.
-      input.current?.focus();
-    },
-    removeRecipient: (pubkey: string) => {
-      input.current?.removeRecipient(pubkey);
+    /** Every remove X, a toolbar avatar's or a chip's own, removes one
+     * recipient the same way. In a routed Solo chat, an addressed agent with
+     * another agent left to address the draft, tagged or picked, is
+     * unchecked, which also drops its tag; anywhere else, or for a
+     * reference, the tag alone goes. */
+    removeMention: (pubkey: string) => {
+      const others = (person: MentionRecipient) => person.pubkey !== pubkey;
+      const person =
+        routing && (addressed.some(others) || routed.some(others))
+          ? addressed.find((item) => item.pubkey === pubkey)
+          : undefined;
+      if (person) audience?.toggle(person);
+      else input.current?.removeRecipient(pubkey);
       // The removed avatar took focus with it; typing resumes in the draft.
       input.current?.focus();
     },
@@ -4911,7 +4915,7 @@ function Composer({
               recipients={stableAddressed}
               mentions={stableNamedPubkeys}
               disabled={editingDisabled}
-              remove={leadingCommands.removeAddressed}
+              remove={leadingCommands.removeMention}
             />
           )}
           {tools}
@@ -4921,7 +4925,7 @@ function Composer({
               recipients={selectedRecipients}
               mentions
               disabled={editingDisabled}
-              remove={leadingCommands.removeRecipient}
+              remove={leadingCommands.removeMention}
             />
           )}
         </div>
@@ -5417,6 +5421,7 @@ function Composer({
                       : outside.muted
                 }
                 mutedPlace={outsidePlace}
+                onRemoveMention={leadingCommands.removeMention}
                 onSemanticPaste={(data) => {
                   const reference = pastedForward(data);
                   if (reference) {
