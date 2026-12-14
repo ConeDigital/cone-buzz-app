@@ -188,6 +188,9 @@ export type MessageLinkOrigin = Readonly<{
 }>;
 export type MessageRowProps = {
   row: ChannelMessage;
+  /** The signed thread root for a broadcast shown in the channel timeline. */
+  broadcastRoot?: string | undefined;
+  broadcastExcerpt?: string | undefined;
   /** Floating actions stay below this header while it is mounted. The caller
    * owns the ref and sticky layout; omitted or detached refs use normal bounds. */
   actionHeaderRef?: RefObject<HTMLElement | null> | undefined;
@@ -365,6 +368,8 @@ const FullMessageRow = memo(function MessageRow(props: MessageContentProps) {
 });
 function MessageRowContent({
   row,
+  broadcastRoot,
+  broadcastExcerpt,
   actionHeaderRef,
   bodyContent,
   fullWidth = false,
@@ -423,6 +428,9 @@ function MessageRowContent({
   agentPubkeys,
 }: MessageContentProps) {
   const [avatarFocused, setAvatarFocused] = useState(false);
+  const sentFromThread = broadcastRoot
+    ? { rootId: broadcastRoot, excerpt: broadcastExcerpt }
+    : row.sentFromThread;
   // Work its author still runs, drawn under this row, is the next row of this
   // row's group for as long as it shows, as a second message would be. The
   // group's avatar is this row's, drawn where the group ends.
@@ -1980,19 +1988,19 @@ function MessageRowContent({
                   <PinnedLineMark session={session} row={row} continuation />
                 )}
             </div>
-            {row.sentFromThread && (
+            {sentFromThread && (
               <div className={styles.sentFromThread}>
                 Sent from{" "}
                 <MessageLink
-                  url={`buzz://message?${new URLSearchParams({ channel: row.channelId, id: row.sentFromThread.rootId, thread: row.sentFromThread.rootId })}`}
+                  url={`buzz://message?${new URLSearchParams({ channel: row.channelId, id: sentFromThread.rootId, thread: sentFromThread.rootId })}`}
                   registry={extensions?.links}
                   session={session}
                   scope={scope}
                   communityOrigin={communityOrigin}
                   onOpenLink={openLink}
                   label={
-                    row.sentFromThread.excerpt
-                      ? `Thread — ${row.sentFromThread.excerpt}`
+                    sentFromThread.excerpt
+                      ? `Thread — ${sentFromThread.excerpt}`
                       : "Thread"
                   }
                 />
