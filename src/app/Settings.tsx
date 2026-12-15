@@ -98,6 +98,8 @@ import {
   pluginToggleDisabled,
   restrictedPlugin,
 } from "./plugin-rules";
+import { MarketplaceMediaCarousel } from "./MarketplaceDemo";
+import { bundledPluginScreenshots } from "../bundled/screenshots";
 import { bundledReadmes } from "../bundled/readmes";
 import { bundledIcons } from "../bundled/icons";
 import type { Identity } from "../features/identity/service";
@@ -589,6 +591,15 @@ function PluginDetails({
             ? "Could not check access. Try again."
             : accessReason}
         </p>
+      )}
+      {plugin.source === "bundled" && (
+        <MarketplaceMediaCarousel
+          key={plugin.manifest.id}
+          listing={{
+            name: plugin.manifest.name,
+            screenshots: bundledPluginScreenshots(plugin.manifest.id),
+          }}
+        />
       )}
       {readme && (
         <section
