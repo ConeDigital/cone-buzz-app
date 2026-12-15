@@ -853,6 +853,32 @@ function ObjectPanel({
                             <span className={styles.deletions}>
                               −{value.deletions}
                             </span>
+                            {!!value.breakdown?.length && (
+                              <span className={styles.changeBreakdown}>
+                                {value.breakdown.map((entry, index) => (
+                                  <span
+                                    key={entry.label}
+                                    className={styles.changeBreakdownItem}
+                                  >
+                                    {index > 0 && (
+                                      <span
+                                        className={styles.changeBreakdownSep}
+                                        aria-hidden="true"
+                                      >
+                                        ·
+                                      </span>
+                                    )}
+                                    {entry.label}{" "}
+                                    <span className={styles.additions}>
+                                      +{entry.additions}
+                                    </span>{" "}
+                                    <span className={styles.deletions}>
+                                      −{entry.deletions}
+                                    </span>
+                                  </span>
+                                ))}
+                              </span>
+                            )}
                           </>
                         )}
                       </dd>
