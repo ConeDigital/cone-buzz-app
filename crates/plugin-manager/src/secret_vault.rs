@@ -13,7 +13,8 @@
 //! the profile's incarnation file still match what it was saved under (see
 //! [`Profile`]). Plugin management changes only that file, so it never reads
 //! or writes a key store item; a write drops, before sizing the item, every
-//! row that management made stale for its profile's plugins and slots.
+//! row that management made stale for its profile's plugins and slots, and
+//! the app drops them right after management ([`Vault::prune_all`]).
 //!
 //! Every write reads, changes and replaces the item under the key store's
 //! per-account lock, so a crash leaves the old blob or the new one. Windows
@@ -124,6 +125,10 @@ pub enum Error {
     Value,
     /// This identity's item can't hold another credential.
     Full,
+    /// The saved credentials changed after the form was opened.
+    Changed,
+    /// The form closed or stopped being current before saving.
+    Closed,
     Io(String),
 }
 impl std::fmt::Display for Error {
@@ -141,13 +146,19 @@ impl std::fmt::Display for Error {
             Self::Unreadable => {
                 f.write_str("The saved credential can't be read; reset saved plugin credentials")
             }
-            Self::Store(error) => write!(f, "Secure storage failed: {error:?}"),
+            // Public text stays fixed: OS store and file errors can name
+            // paths or accounts. Debug keeps the detail for local logs.
+            Self::Store(_) => f.write_str("Secure storage failed; try again"),
             Self::Invalid(what) => write!(f, "Saved plugin credentials are unreadable: {what}"),
             Self::Value => f.write_str("A credential must be 1–512 visible ASCII characters"),
             Self::Full => f.write_str(
                 "Saved plugin credential storage is full; clear a credential to save another",
             ),
-            Self::Io(error) => write!(f, "Saved plugin credentials: {error}"),
+            Self::Changed => f.write_str("Saved credentials changed; open the form again"),
+            Self::Closed => f.write_str("The form closed before saving; nothing changed"),
+            Self::Io(_) => {
+                f.write_str("Saved plugin credentials couldn't be read or written; try again")
+            }
         }
     }
 }
@@ -693,6 +704,63 @@ pub fn policies(slots: &[SecretSlot]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// One slot's saved row as a form saw it: what a later save of that slot
+/// must still find. Other rows may change freely.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Fingerprint(Seen);
+/// The digest covers the value, so it is never printed.
+impl std::fmt::Debug for Fingerprint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Fingerprint(..)")
+    }
+}
+#[derive(Clone, PartialEq, Eq)]
+enum Seen {
+    /// The row's key and value; `None` when it has none.
+    Row(Option<[u8; 32]>),
+    /// Couldn't be read; never matches.
+    Unknown,
+}
+impl Fingerprint {
+    fn of(rows: &[(Key, Zeroizing<Vec<u8>>)], key: &Key) -> Self {
+        Self(Seen::Row(
+            rows.iter()
+                .find(|(k, _)| k.scope == key.scope && k.slot == key.slot)
+                .map(|(k, value)| {
+                    digest(&[
+                        &k.profile,
+                        &k.salt,
+                        &k.scope,
+                        &k.slot,
+                        &k.policy,
+                        &k.incarnation.to_be_bytes(),
+                        &k.slot_incarnation.to_be_bytes(),
+                        value,
+                    ])
+                }),
+        ))
+    }
+    fn admits(&self, now: &Self) -> bool {
+        self.0 != Seen::Unknown && self == now
+    }
+}
+
+/// What a slot holds, for display; never the credential.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SlotState {
+    Saved,
+    Missing,
+    Unreadable,
+}
+
+/// The last step of a write: given the key store write that publishes it,
+/// decides whether it happens and runs it, returning its result. Whatever it
+/// holds while running the write orders the write against everything else
+/// that takes it. It runs after the item's locked read, never across a
+/// prompt to read it. Refusing leaves the item as it was.
+pub type Gate<'a> = &'a mut dyn FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>;
+
 /// One plugin profile's credentials: its namespace and its incarnation file,
 /// `credential-incarnations.json` beside its registry. The file holds a
 /// random salt for the profile and, per plugin, an incarnation and each
@@ -800,13 +868,14 @@ impl Profile {
     /// brings back a credential saved under it. The caller holds the
     /// profile's registry lock.
     pub fn authorize(&self, plugin: &str, slots: &[(String, String)]) -> Result<()> {
-        self.record(|file| file.authorize(plugin, slots))
+        self.record(|file| file.authorize(plugin, slots)).map(drop)
     }
 
     /// [`Self::authorize`] for each of `plugins` that declares a slot or has
     /// one recorded, in one write. For plugins that start enabled without a
-    /// management action, checked on every catalog read.
-    pub fn authorize_declared(&self, plugins: &[(String, Vec<(String, String)>)]) -> Result<()> {
+    /// management action, checked on every catalog read. Returns whether
+    /// anything changed.
+    pub fn authorize_declared(&self, plugins: &[(String, Vec<(String, String)>)]) -> Result<bool> {
         self.record(|file| {
             for (plugin, slots) in plugins {
                 let recorded = |p: &PluginIncarnation| !p.slots.is_empty();
@@ -818,8 +887,8 @@ impl Profile {
     }
 
     /// Change the file, starting one that isn't there or can't be used
-    /// afresh, and write it if it changed.
-    fn record(&self, change: impl FnOnce(&mut Incarnations)) -> Result<()> {
+    /// afresh, and write it if it changed. Returns whether it did.
+    fn record(&self, change: impl FnOnce(&mut Incarnations)) -> Result<bool> {
         let mut file = match self.read() {
             Ok(Some(file)) => file,
             Ok(None) | Err(Error::Invalid(_)) => Incarnations::fresh()?,
@@ -828,9 +897,9 @@ impl Profile {
         let before = file.clone();
         change(&mut file);
         if file == before {
-            return Ok(());
+            return Ok(false);
         }
-        self.write(&file)
+        self.write(&file).map(|()| true)
     }
 
     /// The file; `None` when it isn't there. One that can't be used is
@@ -1119,12 +1188,54 @@ impl Vault {
         // effort: a forgotten row is unreadable either way.
         let forgets = profile.forgets(&file);
         if rows.iter().any(|(k, _)| forgets(k)) {
-            let _ = self.write(&account, profile, |_, _| false);
+            self.prune(&account, profile);
         }
         rows.into_iter()
             .find(|(k, _)| *k == key)
             .map(|(_, value)| value)
             .ok_or(Error::Missing)
+    }
+
+    /// What `slot` holds under its current policy, and what a save of it must
+    /// still find. Never creates anything. A malformed item is unreadable, so
+    /// Reset is offered; signing out, a failing store and the like are errors.
+    pub fn status(
+        &self,
+        viewer: &str,
+        profile: &Profile,
+        plugin: &str,
+        slot: &SecretSlot,
+    ) -> Result<(SlotState, Fingerprint)> {
+        let account = self.admit(viewer)?;
+        let unsaved = (SlotState::Missing, Fingerprint(Seen::Row(None)));
+        let unreadable = (SlotState::Unreadable, Fingerprint(Seen::Unknown));
+        let Some(file) = profile.read()? else {
+            return Ok(unsaved);
+        };
+        let bytes = match self.keys.read(&account) {
+            Ok(bytes) => bytes,
+            Err(StoreError::Absent) => return Ok(unsaved),
+            Err(StoreError::Corrupt) => return Ok(unreadable),
+            Err(error) => return Err(Error::Store(error)),
+        };
+        let mut rows = match Blob::decode(&bytes) {
+            Ok(blob) => blob.rows,
+            Err(Error::Unreadable) => return Ok(unreadable),
+            Err(error) => return Err(error),
+        };
+        // As a save finds them: without what this profile forgot, dropped now.
+        let forgets = profile.forgets(&file);
+        if rows.iter().any(|(k, _)| forgets(k)) {
+            self.prune(&account, profile);
+            rows.retain(|(k, _)| !forgets(k));
+        }
+        let key = profile.key(&file, plugin, slot);
+        let state = if rows.iter().any(|(k, _)| *k == key) {
+            SlotState::Saved
+        } else {
+            SlotState::Missing
+        };
+        Ok((state, Fingerprint::of(&rows, &key)))
     }
 
     /// Save `value` for `slot`, replacing any saved one.
@@ -1136,6 +1247,24 @@ impl Vault {
         slot: &SecretSlot,
         value: &[u8],
     ) -> Result<()> {
+        self.save_checked(viewer, profile, plugin, slot, value, None, &mut |publish| {
+            publish()
+        })
+    }
+
+    /// [`Self::save`], refusing with Changed unless the slot's row is still as
+    /// `expected` saw it, and writing only through `gate`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_checked(
+        &self,
+        viewer: &str,
+        profile: &Profile,
+        plugin: &str,
+        slot: &SecretSlot,
+        value: &[u8],
+        expected: Option<&Fingerprint>,
+        gate: Gate<'_>,
+    ) -> Result<()> {
         if !valid_value(value) {
             return Err(Error::Value);
         }
@@ -1143,40 +1272,77 @@ impl Vault {
         crate::valid_id(&slot.id).map_err(|_| Error::Invalid("slot"))?;
         let account = self.admit(viewer)?;
         profile.current()?;
-        self.write(&account, profile, |file, rows| {
+        let change = |file: &Incarnations, rows: &mut Vec<(Key, Zeroizing<Vec<u8>>)>| {
             let key = profile.key(file, plugin, slot);
+            if expected.is_some_and(|expected| !expected.admits(&Fingerprint::of(rows, &key))) {
+                return Err(Error::Changed);
+            }
             rows.retain(|(k, _)| !(k.scope == key.scope && k.slot == key.slot));
             rows.push((key, Zeroizing::new(value.to_vec())));
-            true
-        })
+            Ok(true)
+        };
+        self.write(&account, profile, change, gate)
     }
 
     /// Remove one slot's credential.
     pub fn clear(&self, viewer: &str, profile: &Profile, plugin: &str, slot: &str) -> Result<()> {
+        self.clear_checked(viewer, profile, plugin, slot, &mut |publish| publish())
+    }
+    /// [`Self::clear`], writing only through `gate`.
+    pub fn clear_checked(
+        &self,
+        viewer: &str,
+        profile: &Profile,
+        plugin: &str,
+        slot: &str,
+        gate: Gate<'_>,
+    ) -> Result<()> {
         let account = self.admit(viewer)?;
         if profile.read()?.is_none() {
             return Ok(());
         }
-        self.write(&account, profile, |file, rows| {
+        let change = |file: &Incarnations, rows: &mut Vec<(Key, Zeroizing<Vec<u8>>)>| {
             let (scope, tag) = (
                 profile.scope(file, plugin),
                 profile.slot(file, plugin, slot),
             );
             let before = rows.len();
             rows.retain(|(k, _)| !(k.scope == scope && k.slot == tag));
-            rows.len() != before
-        })
+            Ok(rows.len() != before)
+        };
+        self.write(&account, profile, change, gate)
+    }
+
+    /// Drop the rows `profile` forgot from every identity's item in this
+    /// plugin home now, best effort. The app calls it right after management
+    /// forgets, so an older incarnation file put back later finds no row.
+    pub fn prune_all(&self, profile: &Profile) {
+        let prefix = prefix(&self.home, &self.custodian.id);
+        for found in self.keys.list(&prefix).unwrap_or_default() {
+            let viewer = found.strip_prefix(&prefix);
+            if let Some(account) = viewer.and_then(|viewer| self.admit(viewer).ok()) {
+                self.prune(&account, profile);
+            }
+        }
+    }
+
+    /// Drop the rows `profile` forgot from `account`, best effort. Ungated:
+    /// what the file read under the item's lock forgot stays forgotten.
+    fn prune(&self, account: &str, profile: &Profile) {
+        let _ = self.write(account, profile, |_, _| Ok(false), &mut |publish| publish());
     }
 
     /// Change `account`'s rows under its lock, dropping those `profile`
-    /// forgot, and write them back if anything changed. `profile`'s file is
-    /// read under the lock too, so it is at least as new as the file any
-    /// saved row was written under, and no newer row is dropped.
+    /// forgot, and write them back through `gate` if anything changed.
+    /// `profile`'s file is read under the lock too, so it is at least as new
+    /// as the file any saved row was written under, and no newer row is
+    /// dropped.
     fn write(
         &self,
         account: &str,
         profile: &Profile,
-        change: impl FnOnce(&Incarnations, &mut Vec<(Key, Zeroizing<Vec<u8>>)>) -> bool,
+        change: impl FnOnce(&Incarnations, &mut Vec<(Key, Zeroizing<Vec<u8>>)>) -> Result<bool>,
+        gate: Gate<'_>,
     ) -> Result<()> {
         let capacity = self.keys.capacity();
         let mut change = Some(change);
@@ -1186,9 +1352,10 @@ impl Vault {
                 .ok_or(Error::Invalid("credential incarnations"))?;
             let mut blob = saved.map(Blob::decode).transpose()?.unwrap_or_default();
             let before = blob.rows.len();
-            let changed = (change.take().expect("one update"))(&file, &mut blob.rows);
+            // First, so `change` sees the rows a status showed.
             let forgets = profile.forgets(&file);
             blob.rows.retain(|(k, _)| !forgets(k));
+            let changed = (change.take().expect("one update"))(&file, &mut blob.rows)?;
             if !changed && blob.rows.len() == before {
                 return Ok(());
             }
@@ -1196,7 +1363,16 @@ impl Vault {
             if capacity.is_some_and(|capacity| bytes.len() > capacity) {
                 return Err(Error::Full);
             }
-            Ok(write(&bytes)?)
+            let mut written = false;
+            gate(&mut || {
+                written = true;
+                Ok(write(&bytes)?)
+            })?;
+            if !written {
+                // The gate allowed the write without running it.
+                return Err(Error::Closed);
+            }
+            Ok(())
         })
     }
 
@@ -1204,7 +1380,17 @@ impl Vault {
     /// here, across profiles. Allowed while a sign-out owes that deletion,
     /// which it then retries along with anything else owed here.
     pub fn reset(&self, viewer: &str) -> Result<()> {
+        self.reset_checked(viewer, &mut || Ok(()))
+    }
+    /// [`Self::reset`], deleting anything only once `proceed`, called right
+    /// before the item is deleted, allows it.
+    pub fn reset_checked(
+        &self,
+        viewer: &str,
+        proceed: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
         let account = self.item(viewer)?;
+        proceed()?;
         match self.keys.delete(&account) {
             Ok(()) | Err(StoreError::Absent) => {}
             Err(error) => return Err(Error::Store(error)),

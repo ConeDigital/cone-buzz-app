@@ -358,6 +358,22 @@ fn a_changed_policy_or_forgotten_plugin_never_reads_and_never_revives() {
         f.vault.read(A, &q, PLUGIN, &one).unwrap().as_slice(),
         b"in-q"
     );
+    // Pruning right after forgetting drops the rows from every identity's
+    // item, so the older file put back brings nothing back.
+    f.vault.save(B, &f.profile, PLUGIN, &one, VALUE).unwrap();
+    let older = fs::read(&f.profile.file).unwrap();
+    f.profile.forget(Some(PLUGIN)).unwrap();
+    f.vault.prune_all(&f.profile);
+    fs::write(&f.profile.file, older).unwrap();
+    assert_eq!(f.read(&one), Err(Error::Missing));
+    assert_eq!(
+        f.vault.read(B, &f.profile, PLUGIN, &one),
+        Err(Error::Missing)
+    );
+    assert_eq!(
+        f.vault.read(A, &q, PLUGIN, &one).unwrap().as_slice(),
+        b"in-q"
+    );
 }
 
 #[test]
@@ -447,6 +463,117 @@ fn a_malformed_item_is_unreadable_until_reset() {
     f.vault.reset(A).unwrap();
     assert!(!f.keys.has(&account));
     f.save(&api(), VALUE).unwrap();
+}
+
+#[test]
+fn a_form_opened_over_a_forgotten_row_sees_and_saves_over_none() {
+    let f = fixture();
+    f.profile.authorize(PLUGIN, &policies(&[api()])).unwrap();
+    f.save(&api(), VALUE).unwrap();
+    let changed = slot("api", "https://other.example.com");
+    f.profile
+        .authorize(PLUGIN, &policies(std::slice::from_ref(&changed)))
+        .unwrap();
+    // Looking drops the forgotten row, so no later read changes what it saw.
+    let (state, seen) = f.vault.status(A, &f.profile, PLUGIN, &changed).unwrap();
+    assert_eq!(state, SlotState::Missing);
+    assert_eq!(f.rows(A), 0);
+    f.vault
+        .save_checked(
+            A,
+            &f.profile,
+            PLUGIN,
+            &changed,
+            VALUE,
+            Some(&seen),
+            &mut |p| p(),
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_form_saves_only_through_its_gate_and_over_the_row_it_saw() {
+    let f = fixture();
+    let account = f.account(A);
+    let q = profile(f.dir.path(), "q");
+    let status = || f.vault.status(A, &f.profile, PLUGIN, &api());
+    let save = |value: &[u8], seen: &Fingerprint, gate: Gate<'_>| {
+        f.vault
+            .save_checked(A, &f.profile, PLUGIN, &api(), value, Some(seen), gate)
+    };
+    // Another profile's row in the same item.
+    let other = |value: &[u8]| f.vault.save(A, &q, PLUGIN, &api(), value).unwrap();
+    let (state, absent) = status().unwrap();
+    assert_eq!(state, SlotState::Missing);
+    // A form closed before the write saves nothing, even a first item, and a
+    // gate that allows the write without running it saves nothing either.
+    assert_eq!(
+        save(VALUE, &absent, &mut |_| Err(Error::Closed)),
+        Err(Error::Closed)
+    );
+    assert_eq!(save(VALUE, &absent, &mut |_| Ok(())), Err(Error::Closed));
+    assert!(!f.keys.has(&account));
+    // Another row made the item since the form looked, and this slot is
+    // still missing: the form saves into it. The gate runs under the item's
+    // lock, after its read.
+    other(b"other");
+    save(VALUE, &absent, &mut |publish| {
+        assert!(f.keys.items.try_lock().is_err());
+        publish()
+    })
+    .unwrap();
+    let (state, saved) = status().unwrap();
+    assert_eq!(state, SlotState::Saved);
+    // Other rows may change; this slot's row changing refuses, writing nothing.
+    other(b"changed");
+    let before = f.keys.item(&account);
+    assert_eq!(
+        save(b"new", &absent, &mut |publish| publish()),
+        Err(Error::Changed)
+    );
+    assert_eq!(
+        save(b"new", &saved, &mut |_| Err(Error::Closed)),
+        Err(Error::Closed)
+    );
+    assert_eq!(f.keys.item(&account), before);
+    save(b"new", &saved, &mut |publish| publish()).unwrap();
+    assert_eq!(f.read(&api()).unwrap(), b"new");
+    assert_eq!(
+        save(b"newer", &saved, &mut |publish| publish()),
+        Err(Error::Changed)
+    );
+    // Clearing goes through the gate too, unless there is nothing to clear.
+    assert_eq!(
+        f.vault
+            .clear_checked(A, &f.profile, PLUGIN, "api", &mut |_| Err(Error::Closed)),
+        Err(Error::Closed)
+    );
+    assert_eq!(status().unwrap().0, SlotState::Saved);
+    f.vault
+        .clear_checked(A, &f.profile, PLUGIN, "other", &mut |_| {
+            panic!("nothing to write")
+        })
+        .unwrap();
+    // Unreadable is shown as such, never as missing; a store failure is an error.
+    f.keys.refuse(&account, StoreError::Denied);
+    assert_eq!(status().err(), Some(Error::Store(StoreError::Denied)));
+    f.keys.refuse.lock().unwrap().clear();
+    f.keys.put(&account, b"not an item");
+    let (state, unreadable) = status().unwrap();
+    assert_eq!(state, SlotState::Unreadable);
+    assert_eq!(
+        save(VALUE, &unreadable, &mut |publish| publish()),
+        Err(Error::Unreadable)
+    );
+    // Reset deletes nothing unless allowed at the moment it would start.
+    assert_eq!(
+        f.vault.reset_checked(A, &mut || Err(Error::Closed)),
+        Err(Error::Closed)
+    );
+    assert!(f.keys.has(&account));
+    f.vault.reset_checked(A, &mut || Ok(())).unwrap();
+    assert!(!f.keys.has(&account));
+    assert_eq!(status().unwrap(), (SlotState::Missing, absent));
 }
 
 #[test]

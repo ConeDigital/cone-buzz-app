@@ -34,6 +34,10 @@ The file is local configuration, not a secret. Anything that can write the app d
 folder can change it, including an agent or plugin running as you; it protects against
 installing code from unexpected publishers, not against software already running.
 
+Saved plugin credentials follow the same limit: they're entered in a private window
+whose contents plugins can't read or change, but a plugin that runs can still move or
+close that window and act as you within Buzz.
+
 ## Schema (version 1)
 
 ```json

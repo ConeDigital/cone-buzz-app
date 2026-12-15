@@ -78,12 +78,48 @@ publishers. Manage the file with `buzzodz plugin trust`.
 
 ### Saved credentials
 
-A plugin can declare credential slots in `host.secrets` for access review.
+A plugin can declare credential slots in `host.secrets`. Each enabled plugin's
+details in Settings list them with **Set**, **Replace** and **Clear**. Buzz stores
+the values but doesn't add them to requests yet, so "Saved" means stored under the
+slot's current policy, not that the credential works.
+
 Buzz reads these permissions from the installed package and leaves them out
 of the shared plugin list. Older versions can still manage other plugins,
 but can't run a package that declares slots. After an update, use **Roll
-back** to restore a compatible version if available. Entering a credential
-isn't available yet.
+back** to restore a compatible version if available.
+
+The value is typed into a separate private window that Buzz opens itself. It
+loads only its own built page, with no plugins, none of the main window's code
+and no network access, and only that window can save. The scripts Buzz's
+native shell adds to every window still run there, limited to the form's own
+three commands. The main window never sees the value. Cancel, closing
+the window, or a plugin change before the new value is written leaves the old
+value as it was; once it's written, it stays. Each Save checks the plugin again,
+so changes to other plugins or credentials don't block an open form. If this
+plugin is off or no longer what the form shows, or its saved value changed since
+the form opened, Save refuses; open the form again. If Buzz can't confirm a save
+or Reset finished, it says so; check the status rather than trying again.
+
+- The window opens only in a packaged build, debug or release, never from the
+  development server, and not while automation is attached. On Windows it
+  opens only where WebView2 confirms an InPrivate profile.
+- An unreadable credential can't be replaced. **Reset saved credentials**
+  deletes the signed-in identity's saved plugin credentials across its profiles
+  in this plugin home, data folder and build. Other identities keep theirs.
+- Plugins are trusted code in the main window. The plugin API limits each one
+  to its own declared slots, but a plugin that calls Buzz's native commands
+  directly can check, open a form for, clear or reset any plugin's credentials.
+  Those commands never return or accept a value: only the form's own window
+  submits one. That keeps a value from a plugin only on macOS, where the
+  Keychain lets no other program read Buzz's items without asking you. On
+  Windows and Linux any program running as you can read the OS credential
+  store, so a plugin that starts a process can read saved values.
+  It can move, resize, focus or close the form's window, take focus back to
+  the main window while you type, or draw a look-alike form of its own, so
+  type a credential only into the separate window.
+- Buzz asks the OS to keep the form out of screen captures and, on Windows, turns
+  off WebView2's general autofill. Neither is guaranteed, and password managers
+  may still offer to fill the field.
 
 Saved values live only in the OS credential store: one item per build, plugin
 home, app data location and signed-in identity, holding every value that
@@ -99,10 +135,13 @@ would exceed it is refused until you clear another credential.
   plugin forgets its saved values before the change applies, by changing
   `credential-incarnations.json` beside the profile's registry. Changing only
   a label keeps them. Returning to an earlier policy never brings a value
-  back. Plugin management never reads or writes the credential store; the
-  next save or read for that identity in that profile drops the forgotten
-  values, which stay in the store, unreadable, until then. Restoring an older
-  copy of that file, from a backup say, can make such a value readable again.
+  back. Buzz then deletes the forgotten values from the store, for every
+  identity in that plugin home and data folder. Where it can't (the change
+  came from `buzzodz` or a copy of Buzz using another data folder, or the
+  store was unavailable), they stay in the store, unreadable, until the next
+  save or read for that identity in that profile drops them. Until then,
+  restoring an older copy of that file, from a backup say, can make such a
+  value readable again.
 - A malformed item is unreadable, never treated as absent. Only an explicit
   reset clears it. Reading never creates an item.
 - Sign out is recorded beside the app's data, shared by every copy using that
