@@ -1019,7 +1019,9 @@ Keyring.
 
 For the selected community, the Dock badge counts unread conversations in
 Activity: mentions, direct messages and replies in threads you follow. It
-hides the number while Buzz is offline. When Activity has none, other unread messages show a dot; turn that off with
+hides the number while Buzz is offline. Muted conversations count only explicit
+mentions of you. When the count is zero, unread messages in unmuted
+conversations show a dot; turn that off with
 **Settings → Notifications → Show a dot for other unread messages**. An enabled
 plugin can replace the badge with its own number, and its description explains
 what the number counts. Buzz still owns badge permission.
