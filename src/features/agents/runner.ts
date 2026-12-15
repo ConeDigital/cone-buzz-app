@@ -42,6 +42,7 @@ import type {
   WorkOutcome,
 } from "./local-activity";
 import { mayDirect, type MentionRefusal } from "./owner-attestation";
+import { isTurnFolderErrorCode, TurnFolderError } from "./turn-folder-fallback";
 import type { MentionPlacement } from "./mention-placement";
 import { actualTurnNotes } from "./mention-context";
 import { threadReference } from "../relay/thread-reference";
@@ -4759,7 +4760,13 @@ export class AgentRunners {
       },
       (error) => {
         if (!attempted && !this.stillCurrent(runner, job)) job.work?.remove();
-        working.release({ ok: false, error: message(error) });
+        working.release({
+          ok: false,
+          error: message(error),
+          ...(error instanceof TurnFolderError
+            ? { errorCode: error.code }
+            : {}),
+        });
         // A wake that fails before its turn is handed over has no harness to
         // report it, so it says so where its turn would have been, once until
         // one of its turns starts again.
@@ -4964,6 +4971,9 @@ export class AgentRunners {
             "error" in result
               ? String(result.error)
               : "Could not finish this request",
+          ...("errorCode" in result && isTurnFolderErrorCode(result.errorCode)
+            ? { errorCode: result.errorCode }
+            : {}),
         };
       } else if (
         result &&
