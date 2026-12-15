@@ -953,6 +953,21 @@ computer running Buzz, then select **Retry upload**.
 
 - **Buzz couldn't open** or **Buzz stopped working**: **Reload** or **Restart
   Buzz**. Messages and settings are safe.
+- **Signed out, but some saved plugin credentials couldn't be removed**: the
+  sign-out finished. Those credentials stay unavailable, even if you sign in
+  again, and Buzz tries to remove them each time it opens. Allow access to
+  the OS credential store and reopen Buzz.
+- **Signed out, but some saved plugin credentials may not have been removed**:
+  the sign-out finished, but some plugin credentials couldn't be removed, and
+  Buzz won't try again. Saved plugin credentials stay unavailable until Buzz
+  opens again; after that, restored storage or a later sign-in could make
+  them usable.
+- **Sign out of Buzz didn't finish**. Buzz stops before opening the account.
+  Close other copies, allow access to the OS credential store and open Buzz
+  again to retry.
+- If **another sign-out interrupted your erase**, Buzz left data in place
+  to protect a newer sign-in. Reopen Buzz and choose **Sign out and erase**
+  again if you still want to remove the local data.
 - **Buzz needs a newer version of macOS**: the Mac's web engine is older than
   Safari 17.4. Install every update in Software Update, including Safari on
   macOS 12 or 13, then reopen Buzz.

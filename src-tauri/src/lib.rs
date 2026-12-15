@@ -1084,7 +1084,8 @@ pub fn run() {
         std::process::exit(1);
     });
     // A pending Sign out finishes before any window, webview storage, service or
-    // identity read; if it can't, Buzz explains and exits without opening.
+    // identity read; if it can't, Buzz explains and exits without opening. If
+    // only saved plugin credentials couldn't all be removed, it opens and says so.
     let instance = sign_out::Paths::resolve(&context.config().identifier).map(|paths| {
         sign_out::boot(
             &paths,
@@ -1095,20 +1096,23 @@ pub fn run() {
                     &agent_env::os_store,
                 )
             },
-            || {
-                host_mcp::pairing::revoke(&paths.app_data)?;
-                federated_identity::store::remove_all(federated_identity::store::root()?)?;
+            // The storage signed out of, as its sign-out recorded it.
+            |signed_out| {
+                host_mcp::pairing::revoke_recorded(&signed_out.app_data, &signed_out.pairing)?;
+                federated_identity::store::remove_all(signed_out.federated.clone())?;
                 identity::remove_saved_key()
             },
         )
         .and_then(|instance| {
             sign_out::forget_signed_out_key(&instance, &paths, identity::remove_current_key)
+                .map_err(|error| sign_out::with_warning(error, instance.warning()))
                 .map(|()| instance)
         })
         .unwrap_or_else(|message| sign_out::exit_with(&message))
     });
+    let left = instance.as_ref().and_then(sign_out::Instance::warning);
     let federated_identity = federated_identity::FederatedIdentity::new()
-        .unwrap_or_else(|message| sign_out::exit_with(&message));
+        .unwrap_or_else(|message| sign_out::exit_with(&sign_out::with_warning(message, left)));
     let identity = IdentityHost::default();
     let identifier = context.config().identifier.clone();
     let buzz_version = context.package_info().version.to_string();
@@ -1144,6 +1148,9 @@ pub fn run() {
         .manage(federated_identity::access::Registrations::default())
         .manage(federated_identity::socket::Sockets::default())
         .setup(move |app| {
+            if let Some(message) = left {
+                sign_out::warn(message);
+            }
             #[cfg(target_os = "linux")]
             {
                 use gtk::prelude::GtkSettingsExt;

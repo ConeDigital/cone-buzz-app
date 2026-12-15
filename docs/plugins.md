@@ -76,6 +76,75 @@ Set `BUZZ_REQUIRE_PLUGIN_SIGNATURES=1` to require signatures, or use a
 [plugin trust file](plugin-trust.md) to allow only signed plugins from specific
 publishers. Manage the file with `buzzodz plugin trust`.
 
+### Saved credentials
+
+A plugin can declare credential slots in `host.secrets` for access review.
+Buzz reads these permissions from the installed package and leaves them out
+of the shared plugin list. Older versions can still manage other plugins,
+but can't run a package that declares slots. After an update, use **Roll
+back** to restore a compatible version if available. Entering a credential
+isn't available yet.
+
+Saved values live only in the OS credential store: one item per build, plugin
+home, app data location and signed-in identity, holding every value that
+identity saved there. Copies of Buzz using the same plugin home and data
+folder share them. Any other copy never sees them, and removes them only by
+Sign out and erase from the same data folder. Plugin profiles
+in one home keep their values apart in the same item. Items name plugins and
+slots only by hashes. On Windows an item stays on that computer rather than
+roaming with a domain account, and holds at most 2,560 bytes, so a save that
+would exceed it is refused until you clear another credential.
+
+- Changing a slot's request policy, disabling, uninstalling or recovering a
+  plugin forgets its saved values before the change applies, by changing
+  `credential-incarnations.json` beside the profile's registry. Changing only
+  a label keeps them. Returning to an earlier policy never brings a value
+  back. Plugin management never reads or writes the credential store; the
+  next save or read for that identity in that profile drops the forgotten
+  values, which stay in the store, unreadable, until then. Restoring an older
+  copy of that file, from a backup say, can make such a value readable again.
+- A malformed item is unreadable, never treated as absent. Only an explicit
+  reset clears it. Reading never creates an item.
+- Sign out is recorded beside the app's data, shared by every copy using that
+  data folder, and the next launch there finishes it: it deletes the departing
+  identity's item for the plugin home, and Sign out and erase deletes every
+  identity's under every plugin home used with that data folder, found by
+  name. Until the sign-out finishes, saved credentials
+  refuse every use. A copy that was running when another finished a sign-out
+  refuses them until it restarts.
+- Older builds can finish the native sign-out or erase using the same marker.
+  Saved plugin credentials stay unavailable until a newer Buzz finishes their
+  cleanup. It preserves keys and data created after the native sign-out.
+  If Buzz stops between writing the two records, reopen the newer Buzz to
+  finish signing out. An older build may still miss the marker in that case.
+  If that build signs out separately before the erase reaches it, Buzz
+  warns you to request the erase again so it can protect any newer data.
+  A sign-out that an older build starts records no saved plugin credentials.
+  A newer Buzz that finishes its erase deletes every identity's; its plain
+  sign-out, or an erase the older build finished itself, leaves them in the
+  store.
+  Sign out and erase is unavailable while `.buzz-foundation` is a link.
+- If the human key or other required data couldn't be removed, Buzz stops
+  before opening the account. The next launch retries the unfinished work.
+- If Buzz can't read a pending sign-out, it doesn't start and removes nothing.
+  Open the newest Buzz you've used: an older build can't read a newer build's
+  record. If it still won't start, the record is damaged or its folders can't
+  be trusted. Leave it in place and ask for help in the Buzz community.
+- Buzz trusts a sign-out record only if it is a regular file, not a link,
+  that your OS account owns and no other account can write. It doesn't check
+  the folders above it, and on Windows it relies on the access your profile
+  folder inherits. Another account that can write to the app's data folder
+  can therefore block or cancel a sign-out's cleanup; it can't read a saved
+  credential that way.
+- Removing saved credentials is a sign-out's only optional step. If the
+  credential store refuses, Buzz removes your key and local data as usual and
+  warns you. It records what it couldn't delete beside the app's data, keeps
+  those credentials unavailable even if you sign in again, and retries each
+  time it opens; resetting saved plugin credentials retries too. If the
+  plugin home can't be found when you sign out, or that record can't be
+  written, its credentials are left and Buzz won't try again, so signing in
+  again later could make them usable.
+
 Being in the same process also means a React error boundary can't contain an
 infinite loop or undo a side effect. If a plugin freezes startup, launch with
 `BUZZODZ_SAFE_MODE=1` to pause installed plugins for that launch.
