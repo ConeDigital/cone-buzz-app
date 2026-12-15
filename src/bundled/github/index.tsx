@@ -77,6 +77,7 @@ import { PullFiles } from "./PullFiles";
 import { PullConversation } from "./PullConversation";
 import { GitHubSettings } from "./GitHubSettings";
 import { openGitHubLinksInBuzz } from "./link-preference";
+import { openLinksInBrowser } from "../../features/browser/link-preference";
 import { CodeRailCard, CodePanel } from "./CodePreview";
 import { createCodeReader, parseCodeLink } from "./code";
 
@@ -113,7 +114,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
     ),
     deferUntilShown: true,
     matches: (target) =>
-      openGitHubLinksInBuzz() && !!parseGitHubReference(target),
+      !openLinksInBrowser() &&
+      openGitHubLinksInBuzz() &&
+      !!parseGitHubReference(target),
     component: (props: PanelProps) => {
       const channelId = props.context?.channelId;
       return (
@@ -199,7 +202,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
       icon: () => <FileCodeIcon size={16} />,
     },
     deferUntilShown: true,
-    matches: (target) => openGitHubLinksInBuzz() && !!parseCodeLink(target),
+    matches: (target) =>
+      !openLinksInBrowser() &&
+      openGitHubLinksInBuzz() &&
+      !!parseCodeLink(target),
     component: (props: PanelProps) => <CodePanel {...props} reader={code} />,
   });
   ctx.conversation.registerChatMenu(({ session, channelId }) => (
