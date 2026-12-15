@@ -78,10 +78,18 @@ publishers. Manage the file with `buzzodz plugin trust`.
 
 ### Saved credentials
 
-A plugin can declare credential slots in `host.secrets`. Each enabled plugin's
-details in Settings list them with **Set**, **Replace** and **Clear**. Buzz stores
-the values but doesn't add them to requests yet, so "Saved" means stored under the
-slot's current policy, not that the credential works.
+A plugin can declare credential slots in `host.secrets`. The plugin can show a
+host button that opens entry for one when the user activates it, and can clear
+it for a Disconnect. Each enabled plugin's
+details in Settings also list them with **Set**, **Replace** and **Clear**, for
+recovery or a plugin that doesn't ask. Buzz adds a
+value only to the plugin's requests that name its slot and match its origin,
+method, directory and allowed headers, then removes echoes of it from the text
+response. "Saved"
+means stored under the slot's current policy, not that the provider accepts it.
+A value is 16 to 512 visible ASCII characters. The response shows where a
+value was removed, so a plugin could confirm a guess a server echoes back;
+save only long random keys, never a short or guessable one.
 
 Buzz reads these permissions from the installed package and leaves them out
 of the shared plugin list. Older versions can still manage other plugins,
@@ -108,7 +116,8 @@ or Reset finished, it says so; check the status rather than trying again.
   in this plugin home, data folder and build. Other identities keep theirs.
 - Plugins are trusted code in the main window. The plugin API limits each one
   to its own declared slots, but a plugin that calls Buzz's native commands
-  directly can check, open a form for, clear or reset any plugin's credentials.
+  directly can check, open a form for, clear or reset any plugin's credentials,
+  and make requests with them inside their slots' policies.
   Those commands never return or accept a value: only the form's own window
   submits one. That keeps a value from a plugin only on macOS, where the
   Keychain lets no other program read Buzz's items without asking you. On
@@ -144,6 +153,22 @@ would exceed it is refused until you clear another credential.
   value readable again.
 - A malformed item is unreadable, never treated as absent. Only an explicit
   reset clears it. Reading never creates an item.
+- A request checks the plugin's release before and after reading its
+  credential. Each copy of Buzz runs at most four credential requests at
+  once.
+- In the same copy of Buzz, Clear stops that plugin's pending requests, and
+  a plugin change, Reset, page reload or sign-out stops all of its pending
+  credential requests. A request stopped before Buzz sends it sends nothing.
+  For a request already sent, Buzz discards the response and reports an
+  unknown outcome; nothing is undone. A request already sent runs on its own
+  copy of the value, so nothing waits for it. A change to the saved value,
+  here or from another copy, can't recall a sent request, and Buzz still
+  removes echoes of the original value. A plugin change in any copy before
+  the answer is chosen discards it; Buzz checks the release once more and
+  holds off plugin changes until it has chosen. A plugin change in another
+  copy can't stop a request that copy didn't start, even one not yet sent.
+  A sign-out in another copy doesn't wait for a request already sent, but
+  its answer is discarded.
 - Sign out is recorded beside the app's data, shared by every copy using that
   data folder, and the next launch there finishes it: it deletes the departing
   identity's item for the plugin home, and Sign out and erase deletes every

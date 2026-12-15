@@ -1138,8 +1138,8 @@ impl Vault {
         &self.custodian
     }
 
-    /// `viewer`'s item, refusing while a sign-out is pending here, after one
-    /// finished since the baseline, or while one still owes deleting it.
+    /// `viewer`'s item, refusing as [`Self::check`] does, or while a finished
+    /// sign-out still owes deleting it.
     fn admit(&self, viewer: &str) -> Result<String> {
         let account = self.item(viewer)?;
         if self.custodian.owes(&self.home, viewer)? {
@@ -1155,13 +1155,19 @@ impl Vault {
         if !valid_viewer(viewer) {
             return Err(Error::Invalid("identity"));
         }
+        self.check()?;
+        Ok(account(&self.home, &self.custodian.id, viewer))
+    }
+    /// Refuses while a sign-out is pending here or after one finished since
+    /// the baseline.
+    pub fn check(&self) -> Result<()> {
         if self.custodian.pending()?.is_some() {
             return Err(Error::SigningOut);
         }
         if self.custodian.custody()? != self.custody {
             return Err(Error::Stale);
         }
-        Ok(account(&self.home, &self.custodian.id, viewer))
+        Ok(())
     }
 
     /// The saved credential for `slot` under its current policy. Never creates
@@ -1380,21 +1386,16 @@ impl Vault {
     /// here, across profiles. Allowed while a sign-out owes that deletion,
     /// which it then retries along with anything else owed here.
     pub fn reset(&self, viewer: &str) -> Result<()> {
-        self.reset_checked(viewer, &mut || Ok(()))
+        self.reset_checked(viewer, &mut |delete| delete())
     }
-    /// [`Self::reset`], deleting anything only once `proceed`, called right
-    /// before the item is deleted, allows it.
-    pub fn reset_checked(
-        &self,
-        viewer: &str,
-        proceed: &mut dyn FnMut() -> Result<()>,
-    ) -> Result<()> {
+    /// [`Self::reset`], deleting the item through `gate`, which decides
+    /// whether it happens and holds what orders it across the deletion.
+    pub fn reset_checked(&self, viewer: &str, gate: Gate<'_>) -> Result<()> {
         let account = self.item(viewer)?;
-        proceed()?;
-        match self.keys.delete(&account) {
-            Ok(()) | Err(StoreError::Absent) => {}
-            Err(error) => return Err(Error::Store(error)),
-        }
+        gate(&mut || match self.keys.delete(&account) {
+            Ok(()) | Err(StoreError::Absent) => Ok(()),
+            Err(error) => Err(Error::Store(error)),
+        })?;
         // Best effort: what stays owed stays refused.
         let _ = self.custodian.settle(self.keys.as_ref());
         Ok(())

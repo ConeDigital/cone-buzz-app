@@ -31,6 +31,7 @@ function slotCovered(slot: SecretSlot, previous: readonly SecretSlot[]) {
     next.header === old.header &&
     next.scheme === old.scheme &&
     next.origins.every((origin) => old.origins.includes(origin)) &&
+    next.requestHeaders.every((name) => old.requestHeaders.includes(name)) &&
     (old.methods.length === 0 ||
       (next.methods.length > 0 &&
         next.methods.every((method) => old.methods.includes(method)))) &&
@@ -212,7 +213,6 @@ function hostDeclarations(
         title: `Saved credential ${slot.id}:`,
         name: `Saved credential ${slot.id}`,
         label: `Use a saved credential for ${slot.label}`,
-        hint: "You can save a credential for these addresses in the plugin’s settings. Buzz doesn’t add it to requests yet.",
         icon: LockIcon,
         details: (
           <>
@@ -244,6 +244,12 @@ function hostDeclarations(
                 "the credential alone"
               )}
             </p>
+            {policy.requestHeaders.length > 0 && (
+              <>
+                <p className="mb-1 mt-2">Headers the plugin may also set:</p>
+                <CodeList items={policy.requestHeaders} />
+              </>
+            )}
           </>
         ),
       };
@@ -671,7 +677,9 @@ export function PluginAccessReview({
               {grant.label}
               {changeLabel}
             </span>
-            <span className="block text-muted">{grant.hint}</span>
+            {"hint" in grant && (
+              <span className="block text-muted">{grant.hint}</span>
+            )}
           </span>
         </span>
       ),
