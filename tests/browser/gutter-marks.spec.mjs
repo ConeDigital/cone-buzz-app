@@ -271,7 +271,7 @@ test("a single mark whose plugin mark has a destination expands on click and Ent
   try {
     await page.setViewportSize({ width: 860, height: 700 });
     await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/activity-groups.html?thread-title&gutter&task-mark`,
+      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/activity-groups.html?thread-title&gutter&review-mark`,
     );
     await page.getByRole("button", { name: "Bubbles", exact: true }).click();
     await page.getByRole("button", { name: "Channel actions" }).click();
@@ -280,10 +280,10 @@ test("a single mark whose plugin mark has a destination expands on click and Ent
     const history = page.getByRole("region", {
       name: "Channel message history",
     });
-    const mark = history.getByRole("button", { name: /Task: Third title$/ });
+    const mark = history.getByRole("button", { name: /Review: Third title$/ });
     // The title line is named for its mark's kind.
     const titleRow = history.getByRole("button", {
-      name: /^Task by .*: Third title/,
+      name: /^Review by .*: Third title/,
     });
     await virtuaIdle(page, history);
     await expect(mark).toHaveAttribute("aria-expanded", "false");
@@ -300,8 +300,10 @@ test("a single mark whose plugin mark has a destination expands on click and Ent
     await expect(mark).toHaveAttribute("aria-expanded", "false");
     await page.mouse.move(0, 0);
     await hoverRow(page, mark, history);
-    await page.getByRole("button", { name: /^Task: Third title by / }).click();
-    await expect(page.locator("output")).toHaveText(/^Opened thread task /);
+    await page
+      .getByRole("button", { name: /^Review: Third title by / })
+      .click();
+    await expect(page.locator("output")).toHaveText(/^Opened thread review /);
   } finally {
     await server.close();
   }
