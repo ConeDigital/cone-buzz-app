@@ -1,3 +1,5 @@
+import { MobileSettings } from "../features/pairing/MobileApp";
+import { builderlabPhone } from "../features/identity/builderlab-account";
 import type {
   AdminAccessReader,
   AdminAccessState,
@@ -127,6 +129,7 @@ import { UpdateSettings } from "../features/updates/UpdateSettings";
 import { CommunityDepartureSettings } from "./CommunityDepartureSettings";
 import {
   developerMode,
+  mobileSection,
   settingsSections,
   type SettingsSection,
 } from "./settings-sections";
@@ -799,6 +802,10 @@ export function Settings({
     departure?.viewer === client.viewer
       ? (departure?.community ?? selectedCommunity)
       : selectedCommunity;
+  const phone = useMemo(
+    () => builderlabIdentity && builderlabPhone(builderlabIdentity, identity),
+    [builderlabIdentity, identity],
+  );
   const { groups, sections, defaultSection } = useMemo(
     () => settingsSections(contributed, departureCommunity),
     [contributed, departureCommunity],
@@ -1673,6 +1680,13 @@ export function Settings({
               />
             )}
           </div>
+        )}
+        {selected === mobileSection.id && (
+          <MobileSettings
+            communities={communities}
+            federatedIdentity={builderlabIdentity}
+            phone={phone}
+          />
         )}
         {selected === "identity" && (
           <IdentitySettings
