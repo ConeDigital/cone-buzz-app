@@ -113,7 +113,7 @@ Each line is the main call. Read the types for every field.
 | `decisions` | Typed judgments about text | `await ctx.decisions.decide({ state, questions, community })`. It never rejects. Always name the `community` (its relay URL): it picks the provider, and the bundled ones refuse a request without one. `status(community)` says whether that community's provider can answer; `status()` without one says whether any joined community's can. |
 | `speech` | Speech to text | `ctx.speech.listen({ community, delay?, onText, onPause?, onEnd, onError? })` returns `{ stop, cancel }`; failures arrive on `onError`. `delay` (`minimal`, `low`, `medium`, `high` or `xhigh`) lets the model wait longer for more speech before it writes a word, for more accurate dictation. To be a provider, `ctx.speech.registerProvider(...)`, below. |
 | `browser` | An embedded website (macOS) | `ctx.browser.View` inside a panel |
-| `pluginInstaller` (optional) | Inspect an installed package digest or [request review of several updates](#request-one-review-for-several-package-updates) | `ctx.reflect.get("pluginInstaller")?.getInstallationArtifactHash?.(id)`, `ctx.reflect.get("pluginInstaller")?.requestUpdateBatch?.(offers)` |
+| `pluginInstaller` (optional) | Inspect an installed package digest or [request review of several updates](#request-one-review-for-several-package-updates) | `ctx.reflect.get("pluginInstaller")?.getInstallationArtifactHash?.(id)`, `ctx.reflect.get("pluginInstaller")?.requestUpdateBatchWithResults?.(offers)` |
 | `conversationFocus` (optional, preview) | The conversation the owner has in view, including a chat or thread in a Channels side tab, and opening a chat beside it | `ctx.reflect.get("conversationFocus")?.snapshot()` gives `{ scope, channelId, threadId?, pane: "main" \| "side" }`, or `undefined` while no conversation is on screen; `subscribe(listener)` tells you when it changes. The side tab counts while the owner works in the side pane. A page's tab from `ctx.conversation.ui.Tabs`, such as a chat or thread opened in Activity, counts as a side tab while it is selected and visible, if the page passes its `navigation` to `Tabs`; `threadId` is the thread's root. `openInSide({ scope, channelId })` opens or selects that chat's side tab and returns `false` when Channels isn't showing a conversation in that community. Fall back to `navigation`'s entry when the service is missing. |
 | `notices` (optional) | A notice on any page, with up to three buttons | `await ctx.reflect.get("notices")?.show({ title, description?, actions? }, { signal? })` resolves with the picked action's `id`, or `undefined` if dismissed or aborted. Proceed only on an allow `id`. Pass a tool call's `client.signal` to ask the owner before it runs. |
 | `deviceSettings` (optional) | Buzz's own preferences on this device: appearance, clock, names, conversations | `const settings: DeviceSettings \| undefined = ctx.reflect.get("deviceSettings")`, with `DeviceSettings` from `@buzz/author`; `settings?.list()` gives each `{ key, description, schema, value, saved }`; `settings.get(key)`; `settings.set(key, value)` needs `host.deviceSettingWrites: true` in the manifest, takes exactly a schema value, and throws otherwise; reading and subscribing need no grant; `ctx.effect(() => settings.subscribe(listener))` calls `listener()` on any change, including from Settings and other windows, and the effect stops it with the plugin. These are the settings agents change with `settings_set`; change them only when the person asks. Omit `deviceSettingWrites` rather than set it to `false`: a host that doesn't know the key refuses the manifest. The grant tells the owner at install and gates `set`; it is a disclosure and review gate, not a sandbox, since plugins run in the app's JavaScript. It guards against other plugins only as far as they can't reach a granted plugin's scope. A plugin that provides an agent type can also change these settings through its agents' `settings_set`, without the grant. |
@@ -484,10 +484,11 @@ Equal recorded digests mean the catalogued revisions have the same package diges
 ### Request one review for several package updates
 
 An active plugin on a supported desktop host can ask Buzz to review up to 32
-updates for distinct, already-installed, pinned HTTPS packages. Use
-`ctx.reflect.get("pluginInstaller")?.requestUpdateBatch` to detect the optional
-method. If it is absent, keep the individual update action; don't emulate the
-batch by opening several reviews.
+updates for distinct, already-installed, pinned HTTPS packages. Look up
+`ctx.reflect.get("pluginInstaller")`. Use `requestUpdateBatchWithResults` if
+present, or `requestUpdateBatch` on an older host. Call only one method. If
+neither is present, keep the individual update action; don't emulate the batch
+by opening several reviews.
 
 `UrlPluginUpdateOffer` and `PluginUpdateBatchOutcome` are exported from
 `@buzz/author`. Each offer has `id`, `url`, `sha256` (the target package's
@@ -504,10 +505,20 @@ Call the method from an explicit user action. Buzz checks the package and shows
 the requester and any access changes in one host-owned review. The plugin cannot
 preselect, confirm, or install through this method. Buzz applies only the
 updates the person confirms and rechecks the exact installed source and digest
-at the write. A completed review can include unsuccessful updates. Read the
-installed digests again rather than treating `"completed"` as success for every
-offer. `"cancelled"` means the review closed before confirmation;
-`"unavailable"` means Buzz couldn't run the review. Don't automatically retry.
+at the write.
+
+`requestUpdateBatchWithResults` returns a `PluginUpdateBatchResult` (exported
+from `@buzz/author`) when the review settles. For `outcome: "completed"`,
+`updatedIds` contains only the IDs whose package updates Buzz confirmed in
+this request. It can be empty, and an updated package may still fail to start.
+A plugin directory can clear just the confirmed updates from its list; a
+workstation setup plugin can mark those package updates done in its checklist.
+`outcome: "cancelled"` means the review closed before confirmation;
+`outcome: "unavailable"` means Buzz couldn't run the review. Neither reports IDs.
+
+The legacy `requestUpdateBatch` returns only the outcome string. You can refresh
+installation state on either host, but neither inventory nor `"completed"` alone
+tells you which packages this review updated. Don't automatically retry a review.
 
 ### Summary accessories
 
