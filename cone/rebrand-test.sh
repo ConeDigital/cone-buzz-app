@@ -106,6 +106,10 @@ drop "$tmp"
 p1() { printf '\nexport const PLANTED_ONE = "Planted Buzz string";\n' >> src/app/Settings.tsx; }
 case_ "extra Buzz string in a listed file" src/app/Settings.tsx "in string text, strings.tsv says 2" p1
 
+# 1b. the word right after an escape (`\n\nBuzz`, as in v1.0.19's marketplace snapshot) is a word
+p1b() { printf '\nexport const PLANTED_ONE_B = "Planted\\n\\nBuzz string";\n' >> src/app/Settings.tsx; }
+case_ "Buzz after an escape" src/app/Settings.tsx "in string text, strings.tsv says 2" p1b
+
 # 2. a "Block …" string in a listed file: the count is unchanged, the scan must see it
 p2() { printf '\nexport const PLANTED_TWO = "Block built this";\n' >> src/app/Settings.tsx; }
 case_ "Block string in a listed file" src/app/Settings.tsx "rebrand scan: src/app/Settings.tsx" p2
@@ -119,8 +123,8 @@ p4() { printf '\nPlanted: Buzz again.\n' >> src/features/agent-harness/sections/
 case_ "line in a raw-imported prompt" src/features/agent-harness/sections/tools.md "in string text, strings.tsv says" p4
 
 # 5. a comment in a raw-imported launcher: what is written to disk counts too
-p5() { printf '\n# Planted: Buzz in a comment.\n' >> src/bundled/codex/codex.sh; }
-case_ "comment in a raw-imported script" src/bundled/codex/codex.sh "in string text, strings.tsv says" p5
+p5() { printf '\n# Planted: Buzz in a comment.\n' >> src/bundled/pi/pi.sh; }
+case_ "comment in a raw-imported script" src/bundled/pi/pi.sh "in string text, strings.tsv says" p5
 
 # 6. the bee motif
 p6() { printf '\nexport const PLANTED_SIX = "a bee in the corner";\n' >> src/main.tsx; }
@@ -143,8 +147,8 @@ p9() { printf '\n<!-- upstream edited this file -->\n' >> public/buzz-mark.svg; 
 case_ "edited replacement upstream" public/buzz-mark.svg "upstream content changed" p9
 
 # 10. a kept runtime name used once more upstream: its count moves (a new use is reviewed, not kept blindly)
-p10() { printf '\nexport const PLANTED_TEN = { "X-Buzz-Read-Priority": "low" };\n' >> src/features/relay/transport.ts; }
-case_ "kept runtime name used once more" src/features/relay/transport.ts "keep.tsv says 4" p10
+p10() { printf '\nexport const PLANTED_TEN = { "X-Buzz-Live-ID": "planted" };\n' >> src/features/relay/transport.ts; }
+case_ "kept runtime name used once more" src/features/relay/transport.ts "keep.tsv says 1" p10
 
 # 11. a kept runtime name gone upstream (the relay's NIP-11 name compared differently)
 p11() { sed_i 's/name !== "Buzz Relay" \&\&/name !== "Buzz Relay 2" \&\&/' src/features/communities/community-name.ts; }
@@ -157,6 +161,11 @@ case_ "new embedded template" src-tauri/src/planted.md "strings.tsv says 0" p12
 # 13. a new ?raw import with the word
 p13() { printf '\nimport planted from "./planted.sh?raw";\nexport const PLANTED_THIRTEEN = planted;\n' >> src/main.tsx; printf '# Buzz planted\n' > src/planted.sh; }
 case_ "new raw import" src/planted.sh "strings.tsv says 0" p13
+
+# 13b. a text in a fixtures/ folder that a shipped module imports ships too
+# (v1.0.19: community-marketplace/fixtures/index.json, the catalog snapshot)
+p13b() { mkdir -p src/fixtures && printf '{ "text": "Buzz planted" }\n' > src/fixtures/planted.json && printf '\nimport plantedFixture from "./fixtures/planted.json";\nexport const PLANTED_THIRTEEN_B = plantedFixture;\n' >> src/main.tsx; }
+case_ "shipped fixture import" src/fixtures/planted.json "strings.tsv says 0" p13b
 
 # 14. the window delta refuses an upstream title that is no longer the word
 tmp="$(snapshot)"; status=0
