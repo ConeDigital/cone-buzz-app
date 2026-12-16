@@ -158,6 +158,11 @@ case_ "new embedded template" src-tauri/src/planted.md "strings.tsv says 0" p12
 p13() { printf '\nimport planted from "./planted.sh?raw";\nexport const PLANTED_THIRTEEN = planted;\n' >> src/main.tsx; printf '# Buzz planted\n' > src/planted.sh; }
 case_ "new raw import" src/planted.sh "strings.tsv says 0" p13
 
+# 13b. a text in a fixtures/ folder that a shipped module imports ships too
+# (v1.0.19: community-marketplace/fixtures/index.json, the catalog snapshot)
+p13b() { mkdir -p src/fixtures && printf '{ "text": "Buzz planted" }\n' > src/fixtures/planted.json && printf '\nimport plantedFixture from "./fixtures/planted.json";\nexport const PLANTED_THIRTEEN_B = plantedFixture;\n' >> src/main.tsx; }
+case_ "shipped fixture import" src/fixtures/planted.json "strings.tsv says 0" p13b
+
 # 14. the window delta refuses an upstream title that is no longer the word
 tmp="$(snapshot)"; status=0
 out="$( cd "$tmp" && sed_i 's/"title": "Buzz"/"title": "Foundation"/' src-tauri/tauri.macos.conf.json && node cone/rebrand/transform.mjs window-delta aarch64-apple-darwin 2>&1 )" || status=$?
