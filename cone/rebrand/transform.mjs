@@ -207,8 +207,10 @@ const WHOLE_TEXT_FIXED = fs.readdirSync(ROOT).filter((f) => f.endsWith(".html"))
 let WHOLE = null; // the whole-text files, once scopeAll has run
 function scopeAll() {
   const sources = scopedSources();
+  // No path filter here: `sources` holds no test file, so a text it embeds
+  // ships, even from a fixtures/ folder (v1.0.19's marketplace snapshot,
+  // community-marketplace/fixtures/index.json, which catalog.ts imports).
   const wholeText = [...new Set([...rustIncludes(sources), ...moduleTextImports(sources), ...WHOLE_TEXT_FIXED])]
-    .filter((p) => !/\/(tests|testdata|fixtures)\//.test(p))
     .sort();
   const all = [...new Set([...sources, ...wholeText])].sort(); // a source both scoped and embedded counts once
   WHOLE = new Set(wholeText);
