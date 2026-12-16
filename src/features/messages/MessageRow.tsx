@@ -1893,7 +1893,6 @@ function MessageRowContent({
             }
           >
             {/* A live append must not remove the reader's current focus target. */}
-            {/* Every group starts with its avatar beside the byline. */}
             {!renderMessage && (!stackPrevious || avatarFocused) && (
               // biome-ignore lint/a11y/noStaticElementInteractions: observes focus in the avatar and its preview; the avatar's button is the control.
               <div
