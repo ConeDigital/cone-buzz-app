@@ -5819,6 +5819,24 @@ function Composer({
                     place={sessionPlace}
                   />
                 )}
+              {active && !editing.target && extensions && (
+                <ComposerTools
+                  registry={extensions.tools}
+                  placement="send"
+                  {...(canAttach && !replyHeld
+                    ? { capture: voiceCommands.capture }
+                    : {})}
+                  session={session}
+                  scope={scope}
+                  channelId={channelId}
+                  threadRootId={threadRootId}
+                  disabled={editingDisabled}
+                  inviteAgents={agentChoices && !editing.target}
+                  recipients={recipients}
+                  audience={audience}
+                  {...toolCommands}
+                />
+              )}
               {submission?.sendButton !== false && (
                 <div
                   className={styles.composerSendGroup}
