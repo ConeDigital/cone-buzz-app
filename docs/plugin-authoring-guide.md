@@ -323,6 +323,24 @@ then. Use compact icon buttons with an `aria-label` and `title`, and set
 workspace with `registerWorkspace(component, { slots })` names the optional
 props its component renders.
 
+When `ctx.conversation.workspaceSlots?.body === true`, the page that owns a
+`ui.Workspace` may supply `body(recent)` in place of its main history.
+It receives up to eight loaded messages in display order (replies only for a thread).
+Treat the rows as a snapshot, including updates and backfill. An explicit
+`target.messageId` shows the transcript instead. Return a flex child and keep
+the same workspace ID and target when removing the prop to restore chat.
+The composer stays mounted. A project board or document outline can use this
+while people discuss what they see.
+
+The workspace ref's `openPanel(target)` uses the viewer's placement preference.
+On false (including Main), open the full page. A panel can set `embedded`
+on its own workspace to get just the confirmed reader and its own composer.
+Choosing **Reply** on a message or opening a thread in an embedded reader
+opens the full conversation page. Sending from the panel’s composer keeps
+the reader in the panel.
+Embedded readers omit the tab strip, workspace controls, `body` and workspace
+ref. On hosts without the marker keep the original conversation view.
+
 Check `ctx.conversation.workspaceSlots?.trailing === true` in the same way
 before passing `trailing` to `ui.Workspace`. The Channels workspace shows that
 content as a card over the bottom of the main tab's history, in its own scroll

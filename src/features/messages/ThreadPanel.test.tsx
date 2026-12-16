@@ -341,6 +341,42 @@ function messagesHarness(
     },
   };
 }
+it("switches between recent replies and history without replacing the reply composer", () => {
+  const h = messagesHarness();
+  const props: ThreadPanelProps = h.props;
+  h.snapshot.replies = Array.from({ length: 9 }, (_, i) => ({
+    ...row,
+    id: String(i),
+    content: `reply ${i}`,
+    createdAt: 2 + i,
+    threadRootId: row.id,
+  }));
+  h.render();
+  const composer = screen.getByRole("region", { name: "Composer" });
+  const history = screen.getByRole("region", { name: "Thread messages" });
+  props.body = (recent) => (
+    <p>{recent.map((message) => message.content).join(", ")}</p>
+  );
+  h.rerenderProps();
+  act(() => {
+    expect(selectNewestMessage(history)).toBe(false);
+  });
+  expect(screen.queryByRole("region", { name: "Thread messages" })).toBeNull();
+  expect(
+    screen.getByText(
+      "reply 1, reply 2, reply 3, reply 4, reply 5, reply 6, reply 7, reply 8",
+    ),
+  ).toBeVisible();
+  expect(screen.getByRole("region", { name: "Composer" })).toBe(composer);
+  props.body = undefined;
+  h.rerenderProps();
+  const restored = screen.getByRole("region", { name: "Thread messages" });
+  act(() => {
+    expect(selectNewestMessage(restored)).toBe(true);
+  });
+  expect(document.activeElement).toHaveTextContent("reply 8");
+  expect(screen.getByRole("region", { name: "Composer" })).toBe(composer);
+});
 it("allocates only after commit and disposes distinct owned views under StrictMode", () => {
   const h = messagesHarness();
   renderToString(<ThreadPanel {...h.props} />);
@@ -406,6 +442,48 @@ it("allocation failure exposes an effective retry rather than leaving a spinner"
   expect(screen.queryByRole("alert")).toBeNull();
   expect(h.thread).toHaveBeenCalledTimes(2);
   expect(h.view.refresh).toHaveBeenCalledOnce();
+});
+it("offers retry beside the alternate body before the root loads", () => {
+  const h = messagesHarness();
+  const props: ThreadPanelProps = h.props;
+  props.body = () => <p>Outline</p>;
+  h.snapshot.root = undefined;
+  h.snapshot.status = "error";
+  h.snapshot.error = "offline";
+  h.render();
+  expect(screen.getByText("Outline")).toBeVisible();
+  expect(screen.getByRole("alert")).toHaveTextContent("offline");
+  fireEvent.click(screen.getByRole("button", { name: "Retry thread" }));
+  expect(h.view.refresh).toHaveBeenCalledTimes(2);
+  h.snapshot.root = row;
+  h.snapshot.status = "ready";
+  h.snapshot.error = undefined;
+  h.render();
+  expect(screen.queryByRole("button", { name: "Retry thread" })).toBeNull();
+  expect(screen.getByRole("region", { name: "Composer" })).toBeVisible();
+});
+it("recovers an unavailable subthread beside the alternate body", () => {
+  const h = messagesHarness();
+  const props: ThreadPanelProps = h.props;
+  props.body = () => <p>Outline</p>;
+  // With no selected reply the workspace opens at the branch anchor itself.
+  props.subthreadId = props.messageId;
+  props.sourceThreadId = "source";
+  props.threadRootId = "source";
+  h.snapshot.root = undefined;
+  h.snapshot.targetStatus = "unavailable";
+  h.render();
+  expect(screen.getByText("Outline")).toBeVisible();
+  expect(screen.getByText(/isn’t available/i)).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
+  h.view.refresh.mockImplementationOnce(async () => {
+    h.snapshot.root = { ...row, threadRootId: "source" };
+    h.snapshot.targetStatus = "ready";
+    h.render();
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  expect(screen.getByRole("region", { name: "Composer" })).toBeVisible();
 });
 it("offers error-only retry and no routine history controls", () => {
   const h = messagesHarness();
