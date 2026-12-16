@@ -50,8 +50,13 @@ import {
   Fragment,
   type KeyboardEvent,
   type ReactNode,
+  type Ref,
 } from "react";
-import { Virtualizer, type VirtualizerHandle } from "virtua";
+import {
+  Virtualizer,
+  type VirtualizerHandle,
+  type VirtualizerProps,
+} from "virtua";
 import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
 import { MessageContextMenus } from "./MessageActionBar";
 import {
@@ -191,6 +196,11 @@ function subscribeDocumentActive(listener: () => void) {
   };
 }
 const TIMELINE_PLACE = "timeline";
+// Rows Virtua keeps mounted beyond the viewport, in pixels. A visit first
+// mounts only Virtua's default margin, so opening a conversation renders the
+// rows in view; the scroll buffer follows once the main thread is idle.
+const OPEN_BUFFER_PX = 200;
+const SCROLL_BUFFER_PX = 1600;
 /** Run `callback` once the main thread is idle: within 500ms, or after 50ms
  * without idle callbacks. Returns a cancel. */
 function afterIdle(callback: () => void) {
@@ -200,6 +210,24 @@ function afterIdle(callback: () => void) {
   }
   const id = setTimeout(callback, 50);
   return () => clearTimeout(id);
+}
+
+/** Opens with Virtua's default overscan so switching paints visible rows
+ * first, then raises the scroll buffer once idle without re-rendering
+ * Timeline or its positioning effects. */
+function DeferredVirtualizer<T>(
+  props: Omit<VirtualizerProps<T>, "bufferSize"> & {
+    ref?: Ref<VirtualizerHandle>;
+  },
+) {
+  const [buffered, setBuffered] = useState(false);
+  useEffect(() => afterIdle(() => setBuffered(true)), []);
+  return (
+    <Virtualizer
+      {...props}
+      bufferSize={buffered ? SCROLL_BUFFER_PX : OPEN_BUFFER_PX}
+    />
+  );
 }
 // Older pages a visit reads unasked, and the screens of history they keep
 // above the reader so a fling on open stays inside loaded rows.
@@ -2968,13 +2996,12 @@ function Timeline({
         onClick={jumpToLatest}
       />
       {width > 0 && (
-        <Virtualizer
+        <DeferredVirtualizer
           ref={handle}
           scrollRef={scroller}
           // Before Virtua measures its viewport there is no reading position
           // to preserve; shifting then can freeze its initial empty range.
           shift={prepend && !!handle.current?.viewportSize}
-          bufferSize={1600}
           // Reflow must not evict the focused control or a pinned row.
           keepMounted={keptIndices}
           onResize={() => {
@@ -3353,7 +3380,7 @@ function Timeline({
               </Fragment>
             );
           })}
-        </Virtualizer>
+        </DeferredVirtualizer>
       )}
       {!rows.length &&
         !shownIntro &&
