@@ -154,7 +154,7 @@ src/bundled/codex/signin-live.mjs	1
 src/bundled/codex/tabs.tsx	3
 src/bundled/community-marketplace/README.md	6
 src/bundled/community-marketplace/community.ts	2
-src/bundled/community-marketplace/fixtures/index.json	4
+src/bundled/community-marketplace/fixtures/index.json	5
 src/bundled/community-marketplace/manifest.json	2
 src/bundled/community-marketplace/view.tsx	20
 src/bundled/docs/DocDocument.tsx	2

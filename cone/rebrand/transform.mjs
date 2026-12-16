@@ -322,7 +322,10 @@ function rustLex(src) {
   return { ranges, tests };
 }
 
-const WORD_RE = () => new RegExp(`\\b${WORD}\\b`, "g");
+// The word after an escape (`\n\nBuzz` in a literal or a JSON text) is a word
+// too: `\b` sees the escape's letter and no boundary (v1.0.19's marketplace
+// snapshot). The match still starts at the word, so offsets do not move.
+const WORD_RE = () => new RegExp(`(?:\\b|(?<=\\\\[nrt]))${WORD}\\b`, "g");
 
 // Every word hit in string text, as absolute offsets, minus the hits that sit
 // inside a keep.tsv text for this file. Returns { hits, keepCounts }.
