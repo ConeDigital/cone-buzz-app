@@ -16333,6 +16333,43 @@ it("does not catch up after a restart on a message it already heard live", async
   }
 });
 
+it("does not give again after a relaunch a live message dated before the last tick", async () => {
+  vi.useFakeTimers({ now: 1_700_000_000_000 });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { open } = sharedFiles();
+  const first = await setup({ storage: open(), identities: [echo] });
+  let disposed = false;
+  onTestFinished(async () => {
+    if (!disposed) await first.ctx.fiber.dispose();
+  });
+  await first.service.save(bot, {
+    attentionEnabled: true,
+    attention: { ...chat, "watch/channel": null },
+  });
+  // Live covers the watch, so ticks move its progress, saved within a minute.
+  await vi.advanceTimersByTimeAsync(50_000);
+  const watch = streamKey(bot, "watch/chat", channel);
+  // Delivered after a tick that moved the progress past it.
+  const late = posted("late", nowSeconds() - 6);
+  expect(readCheckpoints(open())[watch]?.through).toBeLessThan(late.created_at);
+  first.emit({ channelId: channel, events: [late] });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(heard(first.run)).toEqual(["late"]);
+  // A quit saves nothing more.
+  await first.ctx.fiber.dispose();
+  disposed = true;
+  const next = await setup({
+    storage: open(),
+    identities: [echo],
+    history: [late],
+  });
+  onTestFinished(() => next.ctx.fiber.dispose());
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(heard(next.run)).toEqual([]);
+});
+
 it.each(["relaunch", "cancel"])(
   "refuses service wakes and preserves live relay delivery during a held restart (%s)",
   async (outcome) => {
@@ -33685,7 +33722,7 @@ it("gives channel templates saved teams on a host without native agents", async 
   expect(service.local()).toMatchObject({ status: "unavailable", teams: [] });
 });
 
-it("moves the progress of every stream of an agent with many watches on a tick without delay", async () => {
+it("moves the progress of every stream of an agent with many watches on a tick without delay, and saves it within a minute", async () => {
   // The clock that times the tick stays real.
   vi.useFakeTimers({
     now: 1_700_000_000_000,
@@ -33747,12 +33784,15 @@ it("moves the progress of every stream of an agent with many watches on a tick w
     const started = performance.now();
     await vi.advanceTimersByTimeAsync(5_000);
     const elapsed = performance.now() - started;
-    // Each stream moved on, and the tick took a small part of a second: it
-    // took about a second when each stream copied every other's progress.
+    // The tick took a small part of a second: it took about a second when
+    // each stream copied every other's progress. Progress that only moved up
+    // to now is saved within a minute, not on every tick.
+    expect(elapsed).toBeLessThan(500);
+    expect(through()).toEqual(first);
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(through().every((value, index) => value > (first[index] ?? 0))).toBe(
       true,
     );
-    expect(elapsed).toBeLessThan(500);
   } finally {
     vi.useRealTimers();
   }
