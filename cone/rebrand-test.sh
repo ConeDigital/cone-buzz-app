@@ -119,8 +119,8 @@ p4() { printf '\nPlanted: Buzz again.\n' >> src/features/agent-harness/sections/
 case_ "line in a raw-imported prompt" src/features/agent-harness/sections/tools.md "in string text, strings.tsv says" p4
 
 # 5. a comment in a raw-imported launcher: what is written to disk counts too
-p5() { printf '\n# Planted: Buzz in a comment.\n' >> src/bundled/codex/codex.sh; }
-case_ "comment in a raw-imported script" src/bundled/codex/codex.sh "in string text, strings.tsv says" p5
+p5() { printf '\n# Planted: Buzz in a comment.\n' >> src/bundled/pi/pi.sh; }
+case_ "comment in a raw-imported script" src/bundled/pi/pi.sh "in string text, strings.tsv says" p5
 
 # 6. the bee motif
 p6() { printf '\nexport const PLANTED_SIX = "a bee in the corner";\n' >> src/main.tsx; }
@@ -143,8 +143,8 @@ p9() { printf '\n<!-- upstream edited this file -->\n' >> public/buzz-mark.svg; 
 case_ "edited replacement upstream" public/buzz-mark.svg "upstream content changed" p9
 
 # 10. a kept runtime name used once more upstream: its count moves (a new use is reviewed, not kept blindly)
-p10() { printf '\nexport const PLANTED_TEN = { "X-Buzz-Read-Priority": "low" };\n' >> src/features/relay/transport.ts; }
-case_ "kept runtime name used once more" src/features/relay/transport.ts "keep.tsv says 4" p10
+p10() { printf '\nexport const PLANTED_TEN = { "X-Buzz-Live-ID": "planted" };\n' >> src/features/relay/transport.ts; }
+case_ "kept runtime name used once more" src/features/relay/transport.ts "keep.tsv says 1" p10
 
 # 11. a kept runtime name gone upstream (the relay's NIP-11 name compared differently)
 p11() { sed_i 's/name !== "Buzz Relay" \&\&/name !== "Buzz Relay 2" \&\&/' src/features/communities/community-name.ts; }
