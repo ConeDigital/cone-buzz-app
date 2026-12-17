@@ -15,6 +15,8 @@ import {
   type ReactNode,
 } from "react";
 import type { ChannelMessage, Profile } from "../relay/contracts";
+import type { GutterRun } from "./message-grouping";
+import type { TimelineRow } from "./membership-rows";
 import type { RelaySession } from "../relay/session";
 import { useChannelIdentityNames } from "../identity-names/react";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
@@ -191,6 +193,8 @@ function clearObstacles(
   nextEdges: NextEdges,
   y: number,
   total: number,
+  height: number,
+  expanded: boolean,
   gap: Gap,
 ) {
   const clear = 2;
@@ -225,6 +229,14 @@ function clearObstacles(
         .map((box) => box.bottom),
       line && line.top < y ? line.bottom : undefined,
     ].filter((edge): edge is number => edge !== undefined);
+    const above = aboveEdges.length ? Math.max(...aboveEdges) - y : undefined;
+    if (expanded) {
+      // The tray separates the mark from the row below. Its top edge
+      // still needs room for the mark above the first title.
+      if (above !== undefined)
+        gap.before = Math.max(gap.before, Math.ceil(above + clear + up));
+      continue;
+    }
     if (after) {
       const edge = paintedEdge(after, band, false);
       nextEdges[side].paint = edge === undefined ? undefined : edge - y - total;
@@ -233,26 +245,28 @@ function clearObstacles(
       nextEdges[side].paint,
       line && line.top >= y ? line.top - y - total : undefined,
     ].filter((edge): edge is number => edge !== undefined);
-    const above = aboveEdges.length ? Math.max(...aboveEdges) - y : undefined;
     const below = belowEdges.length ? Math.min(...belowEdges) : undefined;
-    let at = gap.before + gap[side];
+    const origin = gap.before + height / 2;
+    let at = origin + gap[side];
     if (above !== undefined && at - up < above + clear)
       at = Math.ceil(above + clear + up);
     if (
       below !== undefined &&
-      at + down > gap.before + gap.after + below - clear
+      at + down > gap.before + height + gap.after + below - clear
     ) {
-      const raised = Math.floor(gap.before + gap.after + below - clear - down);
+      const raised = Math.floor(
+        gap.before + height + gap.after + below - clear - down,
+      );
       at =
         above === undefined || raised - up >= above + clear
           ? raised
           : Math.ceil(above + clear + up);
       gap.after = Math.max(
         gap.after,
-        Math.ceil(at + down + clear - gap.before - below),
+        Math.ceil(at + down + clear - gap.before - height - below),
       );
     }
-    gap[side] = at - gap.before;
+    gap[side] = at - origin;
   }
 }
 const emptyGap: Gap = { before: 0, after: 0, left: 0, right: 0 };
@@ -291,8 +305,20 @@ export type GutterRunArrivalProps = Readonly<{
   ): void;
 }>;
 
+function combinedNotice(memberships: readonly TimelineRow[]) {
+  const first = memberships[0];
+  const last = memberships.at(-1);
+  if (!first || !last || first === last) return first;
+  return {
+    ...last,
+    createdAt: first.createdAt,
+    membershipRows: memberships.flatMap((row) => row.membershipRows ?? [row]),
+  };
+}
+
 export function GutterMarkRun({
-  rows,
+  run: { gutter: rows, items, memberships },
+  renderMembership,
   session,
   profiles,
   agentPubkeys,
@@ -312,7 +338,8 @@ export function GutterMarkRun({
   onReveal?(target: HTMLElement): boolean;
   gutterMarks?: ConversationExtensions["gutterMarks"] | undefined;
   arrival?: GutterRunArrivalProps | undefined;
-  rows: readonly ChannelMessage[];
+  run: GutterRun;
+  renderMembership(row: TimelineRow): ReactNode;
   session: RelaySession;
   profiles: ReadonlyMap<string, Profile>;
   agentPubkeys: ReadonlySet<string>;
@@ -334,6 +361,9 @@ export function GutterMarkRun({
   const compact = density === "compact";
   const resolveName = useChannelIdentityNames(session, rows[0]?.channelId);
   const root = useRef<HTMLDivElement>(null);
+  const notice = expanded ? undefined : combinedNotice(memberships);
+  const noticeRef = useRef<HTMLDivElement>(null);
+  const hasNotice = memberships.length > 0;
   const [gap, setGap] = useState(emptyGap);
   const appliedGap = useRef(emptyGap);
   const refreshGap = useRef<() => boolean>(() => true);
@@ -472,7 +502,7 @@ export function GutterMarkRun({
     const nextEdges: NextEdges = { left: {}, right: {} };
     let measured: (number | string | undefined)[] | undefined;
     const update = () => {
-      if (expanded) return true;
+      if (expanded && !hasNotice) return true;
       const previous = find(previousId, before);
       const next = find(nextId, after);
       if (previous !== before || next !== after) {
@@ -481,7 +511,12 @@ export function GutterMarkRun({
         after = watch(after, next);
         observeMutations();
       }
-      const { top: y, height, width, left } = node.getBoundingClientRect();
+      const {
+        top: y,
+        height: runHeight,
+        width,
+        left,
+      } = node.getBoundingClientRect();
       const boundary = list.querySelector("[data-new-messages-boundary]");
       // Virtua can still place the unread divider using the old tray height
       // after React commits new padding. When the divider follows this run,
@@ -490,7 +525,7 @@ export function GutterMarkRun({
       const nextItem = unreadAfter ? boundary?.closest("li") : undefined;
       const total = nextItem
         ? nextItem.getBoundingClientRect().top - y
-        : height;
+        : runHeight;
       const line = boundary?.getBoundingClientRect();
       // Virtua changes list height and mounts unrelated rows as we scroll.
       // Only walk painted descendants when something changed at this seam.
@@ -517,7 +552,12 @@ export function GutterMarkRun({
       if (measured?.every((value, i) => geometry[i] === value)) return true;
       measured = geometry;
       const result = { ...emptyGap };
-      for (const side of sides.split(",") as ("left" | "right")[]) {
+      const height = noticeRef.current?.getBoundingClientRect().height ?? 0;
+      // A visible notice supplies its own center instead of a seam.
+      const seamSides = hasNotice
+        ? []
+        : (sides.split(",") as ("left" | "right")[]);
+      for (const side of seamSides) {
         const faceEdge = (row: HTMLElement | undefined, last: boolean) => {
           if (!row) return;
           if (compact) {
@@ -554,7 +594,18 @@ export function GutterMarkRun({
               ? Math.min(0, (n ?? 0) - 16 + result.after)
               : 0;
       }
-      clearObstacles(line, node, before, after, nextEdges, y, total, result);
+      clearObstacles(
+        line,
+        node,
+        before,
+        after,
+        nextEdges,
+        y,
+        total,
+        height,
+        expanded,
+        result,
+      );
       const unchanged = Object.keys(result).every(
         (key) =>
           appliedGap.current[key as keyof Gap] === result[key as keyof Gap],
@@ -594,6 +645,7 @@ export function GutterMarkRun({
     });
     observeMutations();
     observer.observe(list);
+    if (noticeRef.current) observer.observe(noticeRef.current);
     if (before) observer.observe(before);
     if (after) observer.observe(after);
     return () => {
@@ -601,7 +653,7 @@ export function GutterMarkRun({
       mutations?.disconnect();
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
-  }, [compact, sides, previousId, nextId, expanded, unreadAfter]);
+  }, [compact, sides, previousId, nextId, expanded, hasNotice, unreadAfter]);
   useLayoutEffect(() => {
     if (expanded) {
       focusAfterCollapse.current = false;
@@ -753,7 +805,7 @@ export function GutterMarkRun({
     };
   }, [activeArrivalSide, activeArrivalVersion, onArrivalPauseChange]);
 
-  const first = rows[0];
+  const first = items[0];
   if (!first) return null;
   const updatesLabel = `${rows.length} ${rows.length === 1 ? "update" : "updates"}`;
   return (
@@ -763,6 +815,7 @@ export function GutterMarkRun({
       className={styles.run}
       data-gutter-run={first.id}
       data-gutter-next-message={nextId}
+      data-with-notice={!!notice || undefined}
       data-expanded={expanded || undefined}
       style={
         {
@@ -998,6 +1051,11 @@ export function GutterMarkRun({
           </Fragment>
         );
       })}
+      {notice && (
+        <div ref={noticeRef} className={styles.notice} data-gutter-notice="">
+          {renderMembership(notice)}
+        </div>
+      )}
       {expanded && (
         <section
           id={trayId}
@@ -1005,8 +1063,12 @@ export function GutterMarkRun({
           data-gutter-tray=""
           aria-label={updatesLabel}
         >
-          {rows.map((row) => (
-            <div key={row.id}>{renderHistory(row, titleOpener(row.id))}</div>
+          {items.map((row) => (
+            <div key={row.id}>
+              {row.membership
+                ? renderMembership(row)
+                : renderHistory(row, titleOpener(row.id))}
+            </div>
           ))}
         </section>
       )}
