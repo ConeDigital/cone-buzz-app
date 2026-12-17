@@ -349,6 +349,18 @@ test("a single mark whose plugin mark has a destination expands on click and Ent
   await expect(page.locator("output")).toHaveText(/^Opened thread review /);
 });
 
+async function expectFollowingIncomingMessages(page, history) {
+  // Deliver fixture data without reader input: a real click would end even
+  // a stale handoff and hide a later render taking the viewport back.
+  await page
+    .getByRole("button", { name: "Receive messages" })
+    .evaluate((button) => button.click());
+  await virtuaIdle(page, history);
+  await expect(
+    history.getByText("Incoming message 79", { exact: true }),
+  ).toBeInViewport();
+}
+
 test("closing the tray with Escape leaves incoming messages free to follow the bottom", async ({
   page,
 }) => {
@@ -371,16 +383,61 @@ test("closing the tray with Escape leaves incoming messages free to follow the b
   await virtuaIdle(page, history);
   await expect(mark).toBeFocused();
   await expect(mark).toBeInViewport({ ratio: 1 });
-  // Deliver fixture data without reader input: a real click would end even
-  // a stale handoff and hide a later render taking the viewport back.
-  await page
-    .getByRole("button", { name: "Receive messages" })
-    .evaluate((button) => button.click());
-  await virtuaIdle(page, history);
-  await expect(
-    history.getByText("Incoming message 79", { exact: true }),
-  ).toBeInViewport();
+  await expectFollowingIncomingMessages(page, history);
   await expect(mark).not.toBeInViewport();
+});
+
+test("the unread divider and message stay still after collapsing a viewer gutter mark", async ({
+  page,
+}) => {
+  const unread = "4".repeat(64);
+  await page.setViewportSize({ width: 946, height: 740 });
+  await page.goto(
+    `/tests/fixtures/activity-groups.html?thread-title&gutter&tail-history&viewer-mark&new-messages=${unread}`,
+  );
+  await page.getByRole("button", { name: "Bubbles", exact: true }).click();
+  await page.getByRole("button", { name: "Channel actions" }).click();
+  await page.getByRole("menuitemradio", { name: "Gutter marks" }).click();
+  await page.keyboard.press("Escape");
+  const history = page.getByRole("region", { name: "Channel message history" });
+  const mark = history.getByRole("button", { name: /thread: Third title/ });
+  const divider = history.locator("[data-new-messages-boundary]");
+  await expect(divider).toBeInViewport();
+  await mark.click();
+  await expect(mark).toHaveAttribute("aria-expanded", "true");
+  await virtuaIdle(page, history);
+  await mark.click();
+  await expect(mark).toHaveAttribute("aria-expanded", "false");
+  await expect(mark).toBeFocused();
+  await virtuaIdle(page, history);
+  await expect(divider).toBeInViewport();
+  await expect(
+    history.locator(`[data-message-id="${unread}"]`),
+  ).toBeInViewport();
+  // A periodic wobble can look settled when sampled at polling intervals.
+  const positions = await history.evaluate(async (element, id) => {
+    const line = element.querySelector("[data-new-messages-boundary]");
+    const message = element.querySelector(`[data-message-id="${id}"]`);
+    const samples = [];
+    for (let i = 0; i < 24; i++) {
+      await new Promise(requestAnimationFrame);
+      samples.push([
+        line.getBoundingClientRect().top,
+        message.getBoundingClientRect().top,
+      ]);
+    }
+    return samples;
+  }, unread);
+  expect(positions).toEqual(positions.map(() => positions[0]));
+  const markBottom = await mark.evaluate((button) =>
+    Math.max(
+      ...[button, ...button.querySelectorAll("*")].map(
+        (part) => part.getBoundingClientRect().bottom,
+      ),
+    ),
+  );
+  expect(markBottom).toBeLessThan(positions[0][0]);
+  await expectFollowingIncomingMessages(page, history);
 });
 
 // The line splits the titles in two runs: one ends at it, one starts below.

@@ -3297,6 +3297,11 @@ function Timeline({
                         viewer={viewer ?? queries.viewer}
                         expanded={disclosure.expanded}
                         onToggle={toggleDisclosure}
+                        unreadAfter={
+                          !!newMessageBoundaryId &&
+                          rows[index + disclosure.ids.length]?.id ===
+                            newMessageBoundaryId
+                        }
                         onReveal={(target) => {
                           const list = handle.current;
                           const element = scroller.current;
@@ -3315,8 +3320,18 @@ function Timeline({
                           if (
                             bounds.top >= viewport.top &&
                             bounds.bottom <= viewport.bottom
-                          )
+                          ) {
+                            // Toggling pauses follow. A collapsed tray can land
+                            // exactly at the end without scrolling, so no scroll
+                            // event will record that we're back at the bottom.
+                            if (
+                              measured &&
+                              !follow.current &&
+                              latestScrollTop(element) - element.scrollTop <= 1
+                            )
+                              recordPosition(element, true);
                             return measured;
+                          }
                           target.scrollIntoView({
                             block: "nearest",
                             behavior: "instant",
