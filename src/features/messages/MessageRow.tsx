@@ -604,7 +604,15 @@ function MessageRowContent({
   const flat = useMessageDensity() === "compact";
   const pictureSize = useMessageAvatarSize();
   const resolveName = useChannelIdentityNames(references, row.channelId);
-  const directory = useReferenceDirectory(references, participantProfiles);
+  // A forward's parts are projected, so it follows every channel; any other
+  // row renders only the text it holds, and ignores channels that text can't name.
+  const directory = useReferenceDirectory(
+    references,
+    participantProfiles,
+    row.forward
+      ? undefined
+      : [row.content, ...(shownRow ? [shownRow.content] : [])],
+  );
   const attachmentRenderers = useAttachmentRenderers(extensions?.attachments);
   const reactions = row.reactions;
   const interactiveReactionContext =
@@ -2559,7 +2567,8 @@ function AgentsMessageRow(
     });
   }, [bubble]);
   const resolveName = useChannelIdentityNames(references, row.channelId);
-  const directory = useReferenceDirectory(references, participantProfiles);
+  // This row names people and agents only.
+  const directory = useReferenceDirectory(references, participantProfiles, []);
   const { recipients, body } = useMemo(
     () =>
       addressedMessage(
@@ -2820,7 +2829,11 @@ function RelayedMessageRow(props: InternalMessageRowProps) {
     if (open) return keepMounted?.(row.id);
   }, [open, keepMounted, row.id]);
   const resolveName = useChannelIdentityNames(references, row.channelId);
-  const directory = useReferenceDirectory(references, participantProfiles);
+  // It reads only the chat the agent relayed from.
+  const directory = useReferenceDirectory(references, participantProfiles, {
+    texts: [],
+    channelIds: source?.channelId === undefined ? [] : [source.channelId],
+  });
   const showTime = useMessageTimeVisible(references?.channels, row.channelId);
   // The button's name carries the full date, so it follows time zone changes.
   useLocalDay();
