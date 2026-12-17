@@ -3829,6 +3829,37 @@ it("starts a turn on the model its owner picked, at an effort that model support
     { model: "test-model", effort: "low" },
   ]);
 });
+function workspaceAgent(agent: Delivery["agent"]) {
+  return {
+    ...agent,
+    workspaces: (channel: string | undefined) => {
+      if (channel !== "channel") throw new Error("Private chat required");
+      return { list: async () => [{ id: "work", name: "Filing Example" }] };
+    },
+  } as unknown as Delivery["agent"];
+}
+
+it.each(["channel", "community"] as const)(
+  "uses the calling Codex session's scope for workspace tools: %s",
+  async (scope) => {
+    const f = fixture();
+    const delivery = f.delivery("Look up my workspaces");
+    const { config } = scoped(delivery, scope);
+    const agent = workspaceAgent(delivery.agent);
+    try {
+      await f.runtime.run({ ...delivery, config, agent });
+      await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      const result = JSON.stringify(await f.tool("workspace_list", {}, 0));
+      expect(result).toContain(
+        scope === "channel" ? "Filing Example" : "Private chat required",
+      );
+      await f.complete(0);
+    } finally {
+      f.runtime.dispose();
+    }
+  },
+);
+
 it("starts a routed turn on its route's choice, and nothing when it was stopped", async () => {
   const f = fixture();
   const route = vi.fn(async () => ({ model: "deep-model", effort: "xhigh" }));
@@ -6644,7 +6675,11 @@ it.each(["stream", "dm"])(
     };
     const delivery = (text: string, threadRoot: string) => {
       const d = f.delivery(text, threadRoot);
-      return { ...d, config: { ...(d.config as object), scope: "channel" } };
+      return {
+        ...d,
+        agent: workspaceAgent(d.agent),
+        config: { ...(d.config as object), scope: "channel" },
+      };
     };
     await f.runtime.run({ ...delivery("first thread", root), ...first });
     await vi.waitFor(() => expect(first.acknowledged).toHaveBeenCalledOnce());
@@ -6654,6 +6689,11 @@ it.each(["stream", "dm"])(
     });
     await vi.waitFor(() => expect(second.acknowledged).toHaveBeenCalledOnce());
     expect(first.superseded).not.toHaveBeenCalled();
+    if (channelType === "dm") {
+      expect(JSON.stringify(await f.tool("workspace_list", {}, 0))).toContain(
+        "Filing Example",
+      );
+    }
     const watch = delivery("watched message", root);
     if (watch.trigger.type !== "mention") throw new Error("Expected mention");
     const watched = {
