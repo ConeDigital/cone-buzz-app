@@ -59,14 +59,31 @@ async function openDelivery(
       const root = signed(viewer, {
         kind: 40002,
         content: "Topic",
+        created_at: 1700000000,
         tags: [["h", channel]],
       });
       const parent = signed(viewer, {
         kind: 9,
         content: "Discussion",
+        created_at: 1700000001,
         tags: [
           ["h", channel],
           ["e", root.id, "", "reply"],
+        ],
+      });
+      const wrongChannel = signed(viewer, {
+        kind: 40002,
+        content: "Other channel",
+        created_at: 1700000000,
+        tags: [["h", "10000000-0000-4000-8000-000000000002"]],
+      });
+      const otherParent = signed(viewer, {
+        kind: 9,
+        content: "Other thread",
+        created_at: 1700000001,
+        tags: [
+          ["h", channel],
+          ["e", wrongChannel.id, "", "reply"],
         ],
       });
       const roster = (role, version, viewerPresent = true) =>
@@ -86,11 +103,9 @@ async function openDelivery(
       ]);
       let receive;
       let queryCount = 0;
-      let routeReads = 0;
-      let releaseHistory;
-      const history = new Promise((resolve) => {
-        releaseHistory = resolve;
-      });
+      let addressReads = 0;
+      let addressResponse;
+      let releaseAddress;
       let observed;
       let receiptReadUnavailable = false;
       let preparation;
@@ -116,17 +131,15 @@ async function openDelivery(
         relayAuthor: relay.pubkey,
         async query(filters) {
           queryCount++;
-          const route = filters.find(
-            (filter) =>
-              filter.ids?.length &&
-              filter["#h"]?.includes(channel) &&
-              filter.kinds?.includes(40002) &&
-              filter.consistency === "strong",
+          const address = filters.find(
+            (filter) => filter.ids?.length && filter.kinds?.includes(40002),
           );
-          if (route && !seedHistory) {
-            routeReads++;
-            await history;
-            return [root, parent].filter(({ id }) => route.ids.includes(id));
+          if (address) {
+            addressReads++;
+            await addressResponse;
+            return [root, parent, otherParent].filter(({ id }) =>
+              address.ids.includes(id),
+            );
           }
           return [...new Set(filters.flatMap(readFixture))];
         },
@@ -151,8 +164,11 @@ async function openDelivery(
       if (seedHistory) receive([root, parent]);
       const makeDelivery = () =>
         new AgentMessageOutbox({
-          access: (_, route, admission) =>
-            session.agentMessageAccess(caller.pubkey, route, admission),
+          access: (_, route) =>
+            session.agentMessageAccess(caller.pubkey, route),
+          address: (_, route) => session.agentMessageAddress(route),
+          recoverAddress: (_, route, signal) =>
+            session.recoverAgentMessageAddress(route, signal),
           sign: async (_, template) =>
             eventDto(
               signed(caller, {
@@ -229,10 +245,13 @@ async function openDelivery(
         prepared: () => prepared,
         resumeDispatch: () => resumeDispatch(),
         queryCount: () => queryCount,
-        routeReads: () => routeReads,
-        releaseHistory: () => releaseHistory(),
-        routeAccess: () =>
-          session.agentMessageAccess(caller.pubkey, route, true),
+        addressReads: () => addressReads,
+        holdAddress: () => {
+          addressResponse = new Promise((resolve) => {
+            releaseAddress = resolve;
+          });
+        },
+        releaseAddress: () => releaseAddress(),
         wake: (id, status, crash = false) =>
           delivery.wake(op, id, {
             recipient: recipient.pubkey,
@@ -256,6 +275,8 @@ async function openDelivery(
         channel,
         root: root.id,
         parent: parent.id,
+        wrongChannel: wrongChannel.id,
+        otherParent: otherParent.id,
       };
     },
     { endpoint, seedHistory, privateChannel, communityOrigin },
@@ -571,7 +592,7 @@ test("commits while the relay is held and replays the same caller-signed post af
   }
 });
 
-test("recovers a cold thread without saving or posting before proof", async ({
+test("resolves a cold address after restart and keeps it for later sends", async ({
   page,
   context,
   sourceOrigin,
@@ -581,33 +602,104 @@ test("recovers a cold thread without saving or posting before proof", async ({
     posts.push(request.request().postDataJSON());
     return request.fulfill({ json: "confirmed" });
   });
-  const { root, parent } = await openDelivery(page, sourceOrigin, {
-    seedHistory: false,
+  const options = { seedHistory: false };
+  const { root, parent, recipient, wrongChannel, otherParent } =
+    await openDelivery(page, sourceOrigin, options);
+  const queued = await page.evaluate(async (wake) => {
+    const host = globalThis.deliveryTest;
+    host.holdAddress();
+    const before = host.queryCount();
+    const receipt = await host.queue("cold", { wake });
+    return { receipt, reads: host.queryCount() - before };
+  }, recipient);
+  expect(queued).toEqual({
+    receipt: {
+      operationId: "cold",
+      status: "queued",
+      waitingForAddress: true,
+      wakeStatus: "pending",
+    },
+    reads: 0,
   });
-  const send = () =>
-    page.evaluate(() => globalThis.deliveryTest.queue("cold-thread"));
-  const refusal = "Thread history is loading. Retry this send.";
-  await expect(send()).rejects.toThrow(refusal);
-  await expect(send()).rejects.toThrow(refusal);
+  await page.evaluate(() => {
+    void globalThis.deliveryTest.drain();
+  });
   await expect
-    .poll(() => page.evaluate(() => globalThis.deliveryTest.routeReads()))
+    .poll(() => page.evaluate(() => globalThis.deliveryTest.addressReads()))
     .toBe(1);
-  await expect(
-    page.evaluate(() => globalThis.deliveryTest.status("cold-thread")),
-  ).resolves.toMatchObject({ status: "unknown" });
-  expect(posts).toHaveLength(0);
-  await page.evaluate(() => globalThis.deliveryTest.releaseHistory());
-  await expect
-    .poll(() => page.evaluate(() => globalThis.deliveryTest.routeAccess()))
-    .toBe("allowed");
-  await expect(send()).resolves.toMatchObject({ status: "queued" });
-  await page.evaluate(() => globalThis.deliveryTest.drain());
+  expect(posts).toEqual([]);
+
+  await openDelivery(page, sourceOrigin, options);
+  const delivered = await page.evaluate(async () => {
+    const host = globalThis.deliveryTest;
+    const saved = await host.status("cold");
+    await host.drain();
+    await host.drain();
+    const completed = await host.status("cold");
+    await host.wake("cold", "delivered");
+    await host.wake("cold", "delivered");
+    return {
+      saved,
+      completed,
+      wakes: host.wakes(),
+      reads: host.addressReads(),
+    };
+  });
+  expect(delivered).toEqual({
+    saved: queued.receipt,
+    completed: {
+      operationId: "cold",
+      status: "confirmed",
+      eventId: expect.any(String),
+      wakeStatus: "pending",
+    },
+    wakes: 1,
+    reads: 1,
+  });
   expect(posts).toHaveLength(1);
-  expect(posts[0].tags).toContainEqual(["e", root, "", "root"]);
-  expect(posts[0].tags).toContainEqual(["e", parent, "", "reply"]);
-  expect(await page.evaluate(() => globalThis.deliveryTest.routeReads())).toBe(
-    1,
+  expect(posts[0].tags).toEqual(
+    expect.arrayContaining([
+      ["e", root, "", "root"],
+      ["e", parent, "", "reply"],
+    ]),
   );
+
+  await openDelivery(page, sourceOrigin, options);
+  const rejected = await page.evaluate(
+    async ({ wrongChannel, otherParent, recipient }) => {
+      const host = globalThis.deliveryTest;
+      await host.queue("wrong-channel", {
+        root: wrongChannel,
+        replyTo: undefined,
+        wake: recipient,
+      });
+      await host.queue("mismatched-parent", {
+        replyTo: otherParent,
+        wake: recipient,
+      });
+      await host.drain();
+      const queued = await host.queue("before-revocation", { wake: recipient });
+      host.revoke();
+      await host.drain();
+      return {
+        queued,
+        wrong: await host.status("wrong-channel"),
+        mismatch: await host.status("mismatched-parent"),
+        revoked: await host.status("before-revocation"),
+        wakes: host.wakes(),
+      };
+    },
+    { wrongChannel, otherParent, recipient },
+  );
+  expect(rejected).toMatchObject({
+    queued: { status: "queued", wakeStatus: "pending" },
+    wrong: { status: "refused", wakeStatus: "dropped" },
+    mismatch: { status: "refused", wakeStatus: "dropped" },
+    revoked: { status: "refused", wakeStatus: "dropped" },
+    wakes: 0,
+  });
+  expect(rejected.queued.waitingForAddress).toBeUndefined();
+  expect(posts).toHaveLength(1);
 });
 
 test("keeps immutable intent, checks applied caller access and keeps uncertain wakes claimed", async ({
@@ -624,9 +716,6 @@ test("keeps immutable intent, checks applied caller access and keeps uncertain w
   const effects = await page.evaluate(async (agent) => {
     const host = globalThis.deliveryTest;
     const refusal = (run) => run().catch((error) => error.message);
-    const badRoute = await refusal(() =>
-      host.queue("wrong-root", { root: "a".repeat(64) }),
-    );
     await host.queue("act", { wake: agent });
     const duplicate = await host.queue("act", { wake: agent });
     const changed = await refusal(() =>
@@ -647,7 +736,6 @@ test("keeps immutable intent, checks applied caller access and keeps uncertain w
     const revoked = await host.status("revoked");
     const denied = await refusal(() => host.queue("new"));
     return {
-      badRoute,
       duplicate,
       changed,
       isolated,
@@ -662,7 +750,6 @@ test("keeps immutable intent, checks applied caller access and keeps uncertain w
     };
   }, recipient);
   expect(effects).toMatchObject({
-    badRoute: "Posting access to this exact conversation is unavailable",
     duplicate: { status: "queued", wakeStatus: "pending" },
     changed: "Message operation ID already has a different intent",
     isolated: { status: "unknown" },
