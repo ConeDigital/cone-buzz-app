@@ -3450,7 +3450,9 @@ export class AgentsService extends Service implements Agents {
           messageRoute({ channel, root, replyTo }),
           true,
         );
-        return access === "unavailable" ? "unknown" : access;
+        return access === "unavailable" || access === "route-loading"
+          ? "unknown"
+          : access;
       },
       wake: (caller, id, recipient, wake, options) => {
         check();
@@ -3479,7 +3481,8 @@ export class AgentsService extends Service implements Agents {
                 if (access === "denied" || access === "unavailable")
                   return false;
                 const proof = options.current();
-                return access === "unknown" && proof === true
+                return (access === "unknown" || access === "route-loading") &&
+                  proof === true
                   ? "pending"
                   : proof;
               },
