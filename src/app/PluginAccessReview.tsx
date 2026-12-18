@@ -616,7 +616,7 @@ function hostDeclarations(
               "Managed files: temporary private saves · no file reading",
             title: "Managed files:",
             label: "Save temporary plugin files",
-            hint: "Save up to 16 MiB at a time in host-selected private storage, without file-reading access.",
+            hint: "Save files in host-selected private storage, up to 16 MiB at a time or 50 MiB downloaded, without file-reading access.",
             icon: FolderOpenIcon,
             details: (
               <p className="m-0">

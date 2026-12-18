@@ -3806,6 +3806,13 @@ mod tests {
             artifact_from_text(&manifest.to_string(), "export const x = 1".into()).unwrap(),
             artifact_from_text(&managed.to_string(), "export const x = 1".into()).unwrap()
         );
+        // Retrieval reaches only declared origins; there is no wider grant.
+        let mut public = managed.clone();
+        public["host"]["publicFiles"] = serde_json::json!(true);
+        let error = artifact_from_text(&public.to_string(), "export const x = 1".into())
+            .err()
+            .unwrap();
+        assert!(error.contains("unknown field `publicFiles`"), "{error}");
         managed["host"]["managedFiles"] = serde_json::json!("true");
         assert!(serde_json::from_value::<Manifest>(managed).is_err());
         assert!(!old.host.as_ref().unwrap().public_images);
