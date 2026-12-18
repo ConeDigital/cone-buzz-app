@@ -405,10 +405,15 @@ export function createRelaySession(
     AbortController,
     readonly ReadFilter[] | undefined
   >();
+  /** Only the initial query uses session backoff. Target and overlay reads
+   * keep their finite retries even after a background start. */
+  const recovering = (settings: ReadOptions | undefined) =>
+    settings?.priority === "background";
   function finiteRead<T>(
     filters: readonly ReadFilter[] | undefined,
     settings: ReadOptions | undefined,
     work: (signal: AbortSignal) => Promise<T>,
+    once = false,
   ): Promise<T> {
     const controller = new AbortController();
     const signal = AbortSignal.any([
@@ -418,6 +423,7 @@ export function createRelaySession(
     ]);
     // Offline and cached-membership reads cannot recover by retrying.
     if (
+      once ||
       !transport ||
       options.cachedOnly ||
       filters?.some((filter) =>
@@ -2281,8 +2287,11 @@ export function createRelaySession(
   const inboxFeed = createInboxFeed({
     reactionReader: {
       read: (filters, settings) =>
-        finiteRead(filters, settings, (signal) =>
-          relayRead(filters, { ...settings, signal }),
+        finiteRead(
+          filters,
+          settings,
+          (signal) => relayRead(filters, { ...settings, signal }),
+          recovering(settings) && !!filters[0]?.["#p"],
         ),
     },
     relayAuthor: transport?.relayAuthor,
@@ -2314,12 +2323,21 @@ export function createRelaySession(
     },
     retainedEvent: unread.event,
     retainedEditIds: unread.retainedEditIds,
-    addressedRead: (filter, signal, prepare) =>
-      finiteRead([filter], { signal }, (signal) =>
-        readVerified([filter], { signal }, true, prepare),
-      ),
+    addressedRead: (filter, signal, prepare, priority) => {
+      const settings: ReadOptions = { signal, ...(priority && { priority }) };
+      return finiteRead(
+        [filter],
+        settings,
+        (signal) =>
+          readVerified([filter], { ...settings, signal }, true, prepare),
+        recovering(settings),
+      );
+    },
     channels: channels.queries,
     viewer: transport?.viewer ?? "",
+    // Startup failures stay on Retry for the first reconnect refresh, which
+    // reads both feeds; timed recovery would read them again beside it.
+    recoverable: () => refreshedGeneration === liveGeneration,
     notify,
   });
   let traffic: LiveSubscription | undefined;
@@ -3803,6 +3821,21 @@ export function createRelaySession(
     () => liveRecoveryStatus(live.snapshot()),
     live.retry,
   );
+  // Establishment refreshes both demanded feeds on connection.
+  const activityRecovery = options.cachedOnly
+    ? []
+    : [
+        recoverable(
+          inboxFeed.subscribe,
+          () => loadState(inboxFeed.snapshot()),
+          inboxFeed.recover,
+        ),
+        recoverable(
+          inboxFeed.reactions.subscribe,
+          () => loadState(inboxFeed.reactions.snapshot()),
+          inboxFeed.reactions.recover,
+        ),
+      ];
   let threadRecovery = () => {};
   const recovery = transport
     ? createRecovery([
@@ -3869,6 +3902,7 @@ export function createRelaySession(
             for (const thread of threads) thread.reauthorize();
           },
         ),
+        ...activityRecovery,
         // Visibility owns its quiet retries and exhausts without `transient`,
         // so this source only reports `busy`; its retry is not reached.
         recoverable(
@@ -3885,7 +3919,7 @@ export function createRelaySession(
     const connected = live.snapshot().status === "connected";
     // The live layer owns its own reconnect recovery; retry the rest.
     if (connected && !liveWasConnected) {
-      recovery?.retryNow(liveRecovery);
+      recovery?.retryNow(liveRecovery, ...activityRecovery);
       addressRecoveryConnection++;
       if (addressRecoveryAfterReconnect) scheduleAddressRecovery();
     }
