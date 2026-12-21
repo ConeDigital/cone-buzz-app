@@ -1456,6 +1456,7 @@ function MessageRowContent({
       viewer={viewer}
       name={name}
       picture={picture}
+      avatarSource={profile?.picture}
       pubkey={row.authorId}
       agent={avatarShape === "squircle"}
       session={session}
