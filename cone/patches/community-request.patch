@@ -73,10 +73,10 @@ index 4ad293438..eda2c33a9 100644
          let fixture = Fixture::new();
 diff --git a/crates/plugin-manager/src/community.rs b/crates/plugin-manager/src/community.rs
 new file mode 100644
-index 000000000..8376cd933
+index 000000000..81965934b
 --- /dev/null
 +++ b/crates/plugin-manager/src/community.rs
-@@ -0,0 +1,269 @@
+@@ -0,0 +1,321 @@
 +//! `host.communityPaths`: the path prefixes on the selected community's own
 +//! host that `ctx.host.communityRequest` may reach, signed as the person.
 +//!
@@ -149,7 +149,7 @@ index 000000000..8376cd933
 +        || route
 +            .split('/')
 +            .any(|segment| matches!(segment, "." | ".."))
-+        || encoded_separator(route)
++        || !allowed_route(route)
 +    {
 +        return Err("Invalid community request path".into());
 +    }
@@ -175,13 +175,36 @@ index 000000000..8376cd933
 +    Ok(url)
 +}
 +
-+/// A percent-encoded dot, slash or backslash, in either case: a server that
-+/// decodes it would see a segment or separator the checks above never saw.
-+fn encoded_separator(route: &str) -> bool {
-+    let lower = route.to_ascii_lowercase();
-+    ["%2e", "%2f", "%5c"]
-+        .iter()
-+        .any(|encoded| lower.contains(encoded))
++/// The path before `?`, as an allowlist: ASCII letters, digits and
++/// `/_.~-`, and `%XX` escapes of any other printable ASCII byte. Refused: any
++/// other byte (`;` path parameters, `%` without two hex digits, ...) and an
++/// escape of a control byte (`00`–`1F`, `7F`), `%` itself (`25`: double
++/// encoding), a dot (`2E`), a slash (`2F`), a backslash (`5C`) or a
++/// non-ASCII byte (`80`–`FF`: overlong UTF-8 such as `%c0%ae`). A server
++/// that decodes the path once or twice sees no segment, separator or byte the
++/// checks here never saw.
++fn allowed_route(route: &str) -> bool {
++    let bytes = route.as_bytes();
++    let mut i = 0;
++    while i < bytes.len() {
++        match bytes[i] {
++            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'_' | b'.' | b'~' | b'-' => i += 1,
++            b'%' => {
++                let escaped = bytes
++                    .get(i + 1..i + 3)
++                    .and_then(|hex| std::str::from_utf8(hex).ok())
++                    .and_then(|hex| u8::from_str_radix(hex, 16).ok());
++                match escaped {
++                    Some(0x20..=0x7e) if !matches!(escaped, Some(0x25 | 0x2e | 0x2f | 0x5c)) => {
++                        i += 3
++                    }
++                    _ => return false,
++                }
++            }
++            _ => return false,
++        }
++    }
++    true
 +}
 +
 +#[cfg(test)]
@@ -280,6 +303,20 @@ index 000000000..8376cd933
 +        );
 +        assert_eq!(url.query(), Some("id=a%20b&x=1"));
 +        assert!(request_url(&origin(), &declared, "/views/v1/").is_ok());
++        // Escapes of other printable bytes, and `~`, stay allowed in the path;
++        // the query keeps its own characters, `;` and `%25` included.
++        for allowed in [
++            "/views/v1/a%20b",
++            "/views/v1/a%3Bb",
++            "/views/v1/~me",
++            "/views/v1/a?x=%25;y=1&z=a/b",
++        ] {
++            assert_eq!(
++                request_url(&origin(), &declared, allowed).unwrap().as_str(),
++                format!("https://community.example.org{allowed}"),
++                "{allowed}"
++            );
++        }
 +        let port = url::Url::parse("https://community.example.org:8443").unwrap();
 +        assert_eq!(
 +            request_url(&port, &declared, "/views/v1/a")
@@ -332,6 +369,21 @@ index 000000000..8376cd933
 +            "/views/v1/a\"b",
 +            "/views/v1/<x>",
 +            "/views/v1/a?q=it's",
++            "/views/v1/..;/api/x",
++            "/views/v1/a;b",
++            "/views/v1/%252e%252e/api/x",
++            "/views/v1/a%25",
++            "/views/v1/a%00b",
++            "/views/v1/a%1fb",
++            "/views/v1/a%7fb",
++            "/views/v1/%c0%ae%c0%ae/api",
++            "/views/v1/%e2%80%a6",
++            "/views/v1/a%2",
++            "/views/v1/a%zz",
++            "/views/v1/a%+1",
++            "/views/v1/a!b",
++            "/views/v1/a@b",
++            "/views/v1/a:b",
 +            "@evil.example.org/views/v1/a",
 +        ] {
 +            assert_eq!(
@@ -427,10 +479,10 @@ index 5d2b332b0..a4fe8615b 100644
  
 diff --git a/src-tauri/src/host_request/community.rs b/src-tauri/src/host_request/community.rs
 new file mode 100644
-index 000000000..bb6d177a4
+index 000000000..999ee6c41
 --- /dev/null
 +++ b/src-tauri/src/host_request/community.rs
-@@ -0,0 +1,359 @@
+@@ -0,0 +1,383 @@
 +//! `ctx.host.communityRequest`: an HTTPS request from a plugin to the host of
 +//! the community the person has selected, under a path prefix its manifest
 +//! declares in `host.communityPaths`, signed here with NIP-98 as the signed-in
@@ -521,11 +573,7 @@ index 000000000..bb6d177a4
 +    if request.method == "GET" && request.body.is_some() {
 +        return Err("A community GET request has no body".into());
 +    }
-+    if request
-+        .headers
-+        .keys()
-+        .any(|name| name.eq_ignore_ascii_case("authorization"))
-+    {
++    if request.headers.keys().any(|name| refused_header(name)) {
 +        return Err("Host request header is not allowed".into());
 +    }
 +    validate_request(&HostRequest {
@@ -535,6 +583,22 @@ index 000000000..bb6d177a4
 +        body: request.body.clone(),
 +        timeout_ms: request.timeout_ms,
 +    })
++}
++
++/// `authorization`, which the app sets, and headers a server or proxy may
++/// read as another method or another path than the one signed, in any case.
++fn refused_header(name: &str) -> bool {
++    let name = name.to_ascii_lowercase();
++    matches!(
++        name.as_str(),
++        "authorization"
++            | "x-http-method-override"
++            | "x-http-method"
++            | "x-method-override"
++            | "x-original-url"
++            | "x-rewrite-url"
++            | "forwarded"
++    ) || name.starts_with("x-forwarded-")
 +}
 +
 +/// The unsigned NIP-98 event for one request: `u` is the absolute URL exactly
@@ -673,6 +737,15 @@ index 000000000..bb6d177a4
 +            "AUTHORIZATION",
 +            "Cookie",
 +            "Host",
++            "X-HTTP-Method-Override",
++            "x-http-method",
++            "X-Method-Override",
++            "X-Original-URL",
++            "x-rewrite-url",
++            "Forwarded",
++            "X-Forwarded-For",
++            "x-forwarded-host",
++            "X-Forwarded-Prefix",
 +        ] {
 +            let mut input = request("/views/v1/a", "GET", None);
 +            input.headers.insert(name.into(), "Nostr e30=".into());
@@ -682,6 +755,9 @@ index 000000000..bb6d177a4
 +                "{name}"
 +            );
 +        }
++        let mut ordinary = request("/views/v1/a", "GET", None);
++        ordinary.headers.insert("x-request-id".into(), "abc".into());
++        assert!(prepare(&origin(), &granted(), &ordinary).is_ok());
 +        let mut large = request("/views/v1/a", "POST", None);
 +        large.body = Some("x".repeat(super::super::MAX_REQUEST_BYTES + 1));
 +        assert!(prepare(&origin(), &granted(), &large).is_err());
@@ -875,11 +951,48 @@ index 7d684715f..aff2dbfe8 100644
      ...(manifest.host?.publicImages
        ? [
            {
+diff --git a/src/bundled/community-marketplace/community.test.tsx b/src/bundled/community-marketplace/community.test.tsx
+index 60b331357..06e656bd4 100644
+--- a/src/bundled/community-marketplace/community.test.tsx
++++ b/src/bundled/community-marketplace/community.test.tsx
+@@ -283,6 +283,10 @@ describe("communityListing", () => {
+         "Create, list and delete your webhooks in a community",
+       ],
+       [{ agentExecution: ["codex"] }, "Run codex agents on another host"],
++      [
++        { communityPaths: ["/views/v1/"] },
++        "Ask your community at /views/v1/, as you",
++      ],
+       [{ agentPromptSections: ["tools"] }, "Replace agent instructions: tools"],
+       [
+         {
+diff --git a/src/bundled/community-marketplace/community.ts b/src/bundled/community-marketplace/community.ts
+index dde4e5705..a7628d128 100644
+--- a/src/bundled/community-marketplace/community.ts
++++ b/src/bundled/community-marketplace/community.ts
+@@ -267,6 +267,7 @@ const KNOWN_GRANTS = new Set([
+   "publicPages",
+   "deviceSettingWrites",
+   "webhookGateway",
++  "communityPaths",
+ ]);
+ // Author-written text ends up in markdown the page renders, so only plain name characters survive.
+ const plain = (value: string) =>
+@@ -315,6 +316,9 @@ function hostOf(raw: unknown): Listing["host"] | null {
+     ...(host.webhookGateway
+       ? ["Create, list and delete your webhooks in a community"]
+       : []),
++    ...names(host.communityPaths).map(
++      (prefix) => `Ask your community at ${prefix}, as you`,
++    ),
+     ...Object.keys(host)
+       .filter((key) => !KNOWN_GRANTS.has(key) && declared(host[key]))
+       .map((key) => `Unrecognized access: ${plain(key)}`),
 diff --git a/src/features/host/service.test.ts b/src/features/host/service.test.ts
-index a6643a844..1817155b4 100644
+index a6643a844..614d5e611 100644
 --- a/src/features/host/service.test.ts
 +++ b/src/features/host/service.test.ts
-@@ -237,6 +237,90 @@ it("routes HTTPS requests with plugin identity and rejects browser requests", as
+@@ -237,6 +237,104 @@ it("routes HTTPS requests with plugin identity and rejects browser requests", as
    await expect(plugin.host.request(request)).rejects.toThrow(/desktop plugin/);
  });
  
@@ -909,6 +1022,7 @@ index a6643a844..1817155b4 100644
 +      body: undefined,
 +      timeoutMs: 15000,
 +      signal,
++      origin: "https://community.example.org",
 +    }),
 +  ).resolves.toEqual(response);
 +  expect(invoke).toHaveBeenCalledWith("plugin_host_community_request", {
@@ -957,6 +1071,19 @@ index a6643a844..1817155b4 100644
 +  ).host.communityRequest?.({ ...input, signal: waiting.signal });
 +  waiting.abort(new Error("gave up"));
 +  await expect(pending).rejects.toThrow("gave up");
++  // The plugin's community is no longer the selected one: nothing is sent.
++  for (const origin of [
++    "https://other.example.org",
++    "wss://other.example.org",
++    "not a url",
++  ])
++    await expect(
++      communityContext("wss://community.example.org").host.communityRequest?.({
++        ...input,
++        origin,
++      }),
++    ).rejects.toThrow("The selected community changed");
++  expect(invoke).toHaveBeenCalledTimes(1);
 +  vi.mocked(invoke).mockRejectedValueOnce(
 +    "Community request path is not declared",
 +  );
@@ -971,10 +1098,10 @@ index a6643a844..1817155b4 100644
    "normalizes native %s string failures and preserves existing Errors",
    async (operation) => {
 diff --git a/src/features/host/service.ts b/src/features/host/service.ts
-index 1130081cb..ed3c028e0 100644
+index 1130081cb..78c2d1913 100644
 --- a/src/features/host/service.ts
 +++ b/src/features/host/service.ts
-@@ -90,6 +90,20 @@ export type HostByteUpload = Readonly<{
+@@ -90,6 +90,24 @@ export type HostByteUpload = Readonly<{
    /** At most 16 text fields, safe names, each value at most 8192 UTF-8 bytes. */
    fields?: Readonly<Record<string, string>>;
  }>;
@@ -991,11 +1118,15 @@ index 1130081cb..ed3c028e0 100644
 +  timeoutMs?: number | undefined;
 +  /** Stops waiting for the answer; a request already sent may still arrive. */
 +  signal?: AbortSignal | undefined;
++  /** The community the plugin means, as `ctx.relay.snapshot().origin`
++   * reports it. When given and another community is selected at the call,
++   * it rejects and sends nothing. */
++  origin?: string | undefined;
 +}>;
  export type HostResponse = Readonly<{
    status: number;
    headers: Readonly<Record<string, string>>;
-@@ -407,6 +421,12 @@ export interface Host {
+@@ -407,6 +425,12 @@ export interface Host {
      signal: AbortSignal,
    ) => Promise<readonly HostRepositoryFolder[]>;
    request(input: HostRequest): Promise<HostResponse>;
@@ -1008,12 +1139,13 @@ index 1130081cb..ed3c028e0 100644
    /** POST-only, desktop and compatible native host required. A repeated call
     * authority rejects with unknown outcome, never resubmits or caches success.
     * Blocks IPC-fallback resends only, not fresh calls or upstream retries.
-@@ -1142,6 +1162,37 @@ export class HostService extends Service implements Host, HostFileWrites {
+@@ -1142,6 +1166,41 @@ export class HostService extends Service implements Host, HostFileWrites {
      }).catch(rethrow);
    }
  
 +  async communityRequest({
 +    signal,
++    origin,
 +    ...input
 +  }: HostCommunityRequest): Promise<HostResponse> {
 +    const owner = this.ctx.pluginOwner;
@@ -1027,6 +1159,9 @@ index 1130081cb..ed3c028e0 100644
 +      throw new Error(
 +        "Community requests need a selected community with an HTTPS address",
 +      );
++    // A switch between the plugin reading its community and this call.
++    if (origin !== undefined && destinationUrl(origin) !== community)
++      throw new Error("The selected community changed");
 +    const call = invoke<HostResponse>("plugin_host_community_request", {
 +      id: owner.id,
 +      revision: owner.revision,

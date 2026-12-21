@@ -31,7 +31,7 @@ tree still differs from the tag under `cone/` only.
 | `Info.plist`, `icons/`, `make-assets.py` | the menu-bar name and the microphone usage string; the icons and DMG background, generated from `icons/source.png`; `icon.ico` (Windows only) is the mark full-bleed (`make-assets.py ico`) |
 | `cone.just` | `cone-desktop-build`, `cone-shallow-check`, `cone-build-env-check`, `cone-rebrand-check`, `cone-rebrand-test`, `cone-patches-test`, `cone-notarize-test`, `cone-updater-test`, `cone-upstream-test`, `cone-sign-test`, `cone-workflow-test` |
 | `rebrand.sh`, `rebrand/`, `rebrand-test.sh` | the in-app rebrand: the transform, its manifests and replacement pictures, its mutation test (below) |
-| `patches.sh`, `patches/` | the carried patches (below): each `<name>.patch`, its tests `<name>.test.sh` and what it adds `<name>.md` |
+| `patches.sh`, `patches-test.sh`, `patches/` | the carried patches (below): each `<name>.patch`, its tests `<name>.test.sh` and what it adds `<name>.md`; the script's own test |
 | `upstream-watch.sh`, `upstream-test.sh` | the upstream watcher (below): the update pull request for each new stable tag, the tag after it merges, the workflow guard; their test |
 | `updater.pub` | the updater's public key (minisign `A11AAB7556EB3BE2`, the old app's), compiled into every build with the feed `https://buzz.cone.digital/desktop/2/latest.json` |
 | `sign-nested.sh` | signs the helpers Buzz 1.0 bundles in `Contents/Resources/bin` (Tauri leaves them linker-signed), then the app |
@@ -225,10 +225,13 @@ works on the patched tree, and the tree is upstream's again afterwards.
 `strings.tsv` counts the patched tree: a patch that adds the word changes a
 count, measured as usual. `cone/patches.sh apply` refuses when a path a patch
 touches is not as HEAD has it, and when a patch no longer applies, naming it.
+`restore` acts only after an apply that succeeded (a marker under `.git/`),
+so the restore a trap runs after a refused apply never costs an edit
+(`cone/patches-test.sh`, run first by `just cone-patches-test`).
 
 | Patch | What | Tests |
 |-------|------|-------|
-| `community-request` | `ctx.host.communityRequest` and the manifest grant `host.communityPaths`: a plugin's HTTPS request to the selected community's own host under `/views/…`, signed natively as the person (NIP-98); [`patches/community-request.md`](patches/community-request.md) | `patches/community-request.test.sh`: the plugin manager's grant and update-review tests, the app crate's command, signing and permission tests, the host and access-review Vitest files |
+| `community-request` | `ctx.host.communityRequest` and the manifest grant `host.communityPaths`: a plugin's HTTPS request to the selected community's own host under `/views/…`, signed natively as the person (NIP-98); [`patches/community-request.md`](patches/community-request.md); approved by ADR-827 (`cone-buzz-infra`) | `patches/community-request.test.sh`: the plugin manager's grant and update-review tests, the app crate's command, signing and permission tests, the host, access-review and marketplace Vitest files |
 
 `just cone-patches-test` (every pull request, in *Shallow fork*) applies each
 patch to a clean tree, runs its `<name>.test.sh` and restores: it compiles the

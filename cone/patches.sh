@@ -10,8 +10,10 @@
 #   cone/patches.sh apply     every patch, in name order; refuses a dirty path
 #                             or a patch that no longer applies, and then
 #                             takes back what it applied
-#   cone/patches.sh restore   every path a patch touches back to HEAD, and a
-#                             file a patch adds removed
+#   cone/patches.sh restore   after an apply that succeeded (its marker under
+#                             .git/), every path a patch touches back to HEAD
+#                             and a file a patch adds removed; otherwise
+#                             nothing, so a refused apply never costs an edit
 #   cone/patches.sh paths     the paths the patches touch
 #   cone/patches.sh check     on a clean tree: apply, restore
 #   cone/patches.sh test      on a clean tree: apply, run each patch's
@@ -25,6 +27,11 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 DIR=cone/patches
 
 die() { echo "patches: $*" >&2; exit 1; }
+
+# Written by apply once every patch applied, removed by restore: restore acts
+# only on a tree apply changed (a trap after a refused apply must not check
+# out a developer's edits).
+MARKER="$(git rev-parse --git-path cone-patches-applied)"
 
 list() { # the patches, in name order
   local p
@@ -57,15 +64,26 @@ cmd_apply() {
   local p why n=0
   while read -r p; do
     if ! why="$(git apply --whitespace=nowarn "$p" 2>&1)"; then
-      cmd_restore >/dev/null
+      put_back
       die "$p no longer applies to this tree (an upstream change touched its lines): carry it forward and regenerate it (cone/README.md, \"Carried patches\")"$'\n'"$why"
     fi
     n=$((n + 1))
   done < <(list)
+  : > "$MARKER"
   echo "patches apply: $n applied"
 }
 
 cmd_restore() {
+  if [[ ! -e "$MARKER" ]]; then
+    echo "patches restore: nothing applied"
+    return 0
+  fi
+  put_back
+  rm -f "$MARKER"
+  echo "patches restore: ok"
+}
+
+put_back() { # every touched path to HEAD, every added file removed
   local p rel tracked=()
   while read -r p; do
     while read -r rel; do rm -f -- "$rel"; done < <(added "$p")
@@ -74,7 +92,6 @@ cmd_restore() {
     git ls-files --error-unmatch -- "$rel" >/dev/null 2>&1 && tracked+=("$rel")
   done < <(cmd_paths)
   if (( ${#tracked[@]} )); then git checkout --quiet -- "${tracked[@]}"; fi
-  echo "patches restore: ok"
 }
 
 cmd_check() {

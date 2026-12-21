@@ -15,4 +15,5 @@ cargo test --locked -p Buzz --lib -- \
   host_request::community \
   every_registered_command_is_listed_and_allowed \
   native_command_permissions_isolate_webviews
-pnpm exec vitest run src/features/host/service.test.ts src/app/PluginAccessReview.test.tsx
+pnpm exec vitest run src/features/host/service.test.ts src/app/PluginAccessReview.test.tsx \
+  src/bundled/community-marketplace/community.test.tsx

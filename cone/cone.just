@@ -146,6 +146,7 @@ cone-patches-test:
     #!/usr/bin/env bash
     set -euo pipefail
     . bin/activate-hermit >/dev/null
+    bash cone/patches-test.sh
     rustup toolchain install >/dev/null
     cone/patches.sh test
 

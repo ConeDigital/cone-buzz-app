@@ -28,6 +28,7 @@ const res = await ctx.host.communityRequest({
   body: undefined,                    // a string, POST only
   timeoutMs: 15000,                   // 1–180000, default 30000
   signal,                             // stops waiting; a sent request may still arrive
+  origin,                             // ctx.relay.snapshot().origin when the plugin read its data
 });
 // → { status, headers, body }, exactly as host.request returns
 ```
@@ -46,14 +47,30 @@ const res = await ctx.host.communityRequest({
   command itself could name another `https://` origin (one the build's relay
   policy allows, when it has one; Cone's build has none), but still only
   under its declared prefixes and signed for that exact URL.
-- **The path** starts with `/`, lies under a declared prefix, is at most 2048
-  bytes of printable ASCII, and has no `.` or `..` segment, no `//`, no `\`,
-  no `#` and no percent-encoded dot, slash or backslash (`%2e`, `%2f`, `%5c`,
-  any case). It must already be percent-encoded: the URL it parses to must
-  spell it back unchanged, so a character the URL parser would encode
-  (space, `"`, `<`, `>`, `` ` ``, `{`, `}`, or `'` in the query) is refused.
+- **A community switch mid-flow.** `origin`, when given, is the community the
+  plugin means, as `ctx.relay.snapshot().origin` reports it (`wss://` and
+  `https://` spellings of one origin are the same). If another community is
+  selected at the moment of the call, it rejects with `The selected
+  community changed` and sends nothing. Omitted, the call goes to whichever
+  community is selected. Pass it (Cone's E-handel plugin always does).
+- **The path** is at most 2048 bytes, starts with `/` and lies under a
+  declared prefix. Its part before `?` is an allowlist: ASCII letters,
+  digits and `/ _ . ~ -`, and `%XX` escapes (two hex digits, either case)
+  except `XX` = `00`–`1F`, `25`, `2E`, `2F`, `5C` and `7F`–`FF`. So no `;`
+  path parameter, no double encoding (`%25`), no encoded NUL or control
+  byte, no encoded dot, slash or backslash, no non-ASCII escape (overlong
+  UTF-8 such as `%c0%ae`), and no other raw character. The segment rules
+  hold too: no `.` or `..` segment and no `//`. The query, after the first
+  `?`, may hold any printable ASCII but `#`. The whole must already be
+  percent-encoded: the URL it parses to must spell it back unchanged, so a
+  character the URL parser would encode in the query (space, `"`, `<`, `>`,
+  `'`) is refused.
 - **The request** follows `host.request`'s rules, by the same code: the same
-  refused headers plus `authorization` (the app sets it), 32 headers and
+  refused headers, plus, in any case, `authorization` (the app sets it) and
+  the headers a server or proxy may read as another method or path:
+  `x-http-method-override`, `x-http-method`, `x-method-override`,
+  `x-original-url`, `x-rewrite-url`, `forwarded` and any `x-forwarded-*`;
+  32 headers and
   8 KiB of them, a 1 MiB body, a 16 MiB UTF-8 response, no redirect followed
   (a 3xx comes back as it is), `Set-Cookie` dropped, the same timeout bounds.
   A GET has no body.
