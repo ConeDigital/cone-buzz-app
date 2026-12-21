@@ -235,10 +235,23 @@ function optimistic(intent: ReadIntent, row: ActivityRow): ActivityRow {
     case "mark_unread":
       // A muted row is never unread; the flag shows once it is unmuted.
       return { ...row, unread: !row.muted };
+    case "set_state":
+      return intent.state === "muted"
+        ? { ...row, muted: true, unread: false }
+        : { ...row, muted: false };
     default:
       return row;
   }
 }
+
+type AppliedState = {
+  intent: ReadIntent;
+  readSeq: number;
+  /** The list's marker when the write was sent. */
+  marker: string | null;
+  /** A read showed the row otherwise. */
+  rewound?: boolean;
+};
 
 /** The rows and totals in memory, and every local change to them. Totals
  * move with a row's unread between relay reads; the next read's totals
@@ -454,6 +467,15 @@ export class ActivityStore {
   private mutesMoved: boolean;
   private readonly _pendingMutes: Map<string, "muted" | "default">;
   private readonly clearedPendingMutes = new Set<string>();
+  private pendingVersion = 0;
+  private emitQueued = false;
+  /** Applied `set_state`s per channel, with `readSeq` when they were
+   * answered: a read started by then can predate the write, so its rows
+   * get the state back, and the list keeps any marker it went back to. */
+  private readonly appliedStates = new Map<string, AppliedState>();
+  /** The marker the list holds while any applied state is rewound: the
+   * first one's, so the oldest. */
+  private rewoundMarker: { marker: string | null } | undefined;
   private flagsOwed = false;
   private flagsQueued = false;
   private nipRsSettled: boolean;
@@ -603,12 +625,28 @@ export class ActivityStore {
     return this._pendingMutes;
   }
 
+  /** Changes whenever `pendingMutes` does; subscribers hear of it. */
+  get pendingMutesVersion() {
+    return this.pendingVersion;
+  }
+
+  private pendingMutesChanged() {
+    this.pendingVersion++;
+    this.persistFlagsSoon();
+    if (this.emitQueued) return;
+    this.emitQueued = true;
+    queueMicrotask(() => {
+      this.emitQueued = false;
+      this.emit();
+    });
+  }
+
   setPendingMute(channelId: string, state: "muted" | "default") {
     if (this.closed || !isValidActivityChannelId(channelId)) return;
     this.clearedPendingMutes.delete(channelId);
     if (this._pendingMutes.get(channelId) === state) return;
     this._pendingMutes.set(channelId, state);
-    this.persistFlagsSoon();
+    this.pendingMutesChanged();
   }
 
   clearPendingMute(channelId: string, expectedState?: "muted" | "default") {
@@ -620,7 +658,7 @@ export class ActivityStore {
       return;
     if (!this._pendingMutes.delete(channelId)) return;
     this.clearedPendingMutes.add(channelId);
-    this.persistFlagsSoon();
+    this.pendingMutesChanged();
   }
 
   get writesOpen() {
@@ -892,6 +930,10 @@ export class ActivityStore {
       if (this.closed || epoch !== this.epoch) return;
       this.firstReadyKind ??= page ? "since" : "fill";
       this.list = list;
+      for (const [channelId, applied] of this.appliedStates)
+        if (readSeq > applied.readSeq) this.appliedStates.delete(channelId);
+        else this.restate(applied);
+      this.holdMarker();
       if (page) {
         // Removed keys keep their `readSeq` too, so a slower POST echo cannot
         // re-insert a row this read removed.
@@ -1286,13 +1328,27 @@ export class ActivityStore {
       for (let at = 0; at < intents.length; at += ACTIVITY_MAX_INTENTS) {
         if (gone()) return stop(0);
         const readSeqAtDispatch = this.readSeq;
+        const markerAtDispatch = this.list.marker;
         const write = await this.write(
           intents.slice(at, at + ACTIVITY_MAX_INTENTS),
         );
         if (gone()) return stop(write.retryAfterMs);
+        let stated = false;
+        write.outcomes.forEach((outcome, index) => {
+          const intent = intents[at + index];
+          if (outcome !== "applied" || intent?.type !== "set_state") return;
+          const applied: AppliedState = {
+            intent,
+            readSeq: this.readSeq,
+            marker: markerAtDispatch,
+          };
+          this.appliedStates.set(intent.target.channelId, applied);
+          stated = this.restate(applied) || stated;
+        });
+        this.holdMarker();
         const echoed = this.applyEchoedRows(write.rows, readSeqAtDispatch);
         this.list.trim();
-        if (echoed.length) this.persist();
+        if (echoed.length || stated) this.persist();
         this.emit();
         if (write.failed || write.retryAfterMs > 0)
           return stop(write.retryAfterMs);
@@ -1317,6 +1373,30 @@ export class ActivityStore {
     }
     return settled;
   };
+
+  /** Shows an applied `set_state` on its listed row. A read that showed the
+   * row otherwise may hold a newer change made elsewhere, so `holdMarker()`
+   * keeps the list at the marker from when the write was sent. */
+  private restate(applied: AppliedState) {
+    const { intent } = applied;
+    if (intent.type !== "set_state") return false;
+    const previous = this.list.intend(intent);
+    if (!previous) return false;
+    if (previous.muted !== (intent.state === "muted")) {
+      applied.rewound = true;
+      this.rewoundMarker ??= { marker: applied.marker };
+    }
+    return true;
+  }
+
+  /** Keeps the list at the rewound marker through every read that started
+   * before a rewound state's answer, so the next one brings the newer
+   * change again. */
+  private holdMarker() {
+    if (![...this.appliedStates.values()].some((applied) => applied.rewound))
+      this.rewoundMarker = undefined;
+    else if (this.rewoundMarker) this.list.marker = this.rewoundMarker.marker;
+  }
 
   /** Applies a live message to its rows (the contract's rule), until the
    * next `since` read corrects them. */
@@ -1345,6 +1425,8 @@ export class ActivityStore {
   clear() {
     this.epoch++;
     this.stopTimers();
+    this.appliedStates.clear();
+    this.rewoundMarker = undefined;
     this.refreshed = false;
     this.lastReadSuccessAt = 0;
     this.echoedAt.clear();
