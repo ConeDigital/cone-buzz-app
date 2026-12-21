@@ -5562,6 +5562,7 @@ export function createRelaySession(
     relayActivity &&
     bindRelayActivity({
       store: relayActivity,
+      sentHere: (id) => localEvidence().has(id),
       followerMuted: followerMutedPreference,
       source: {
         viewer: transport?.viewer ?? "",
