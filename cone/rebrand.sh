@@ -4,10 +4,10 @@
 # manifests under cone/rebrand/ to the working copy of upstream's tree right
 # before a build, verify nothing is left, and put every file back.
 #
-#   cone/rebrand.sh apply        replacements (hash-checked), lines, the word rule (count-checked)
+#   cone/rebrand.sh apply        the carried patches (cone/patches.sh), replacements (hash-checked), lines, the word rule (count-checked)
 #   cone/rebrand.sh scan         after apply: no branded residue outside cone/rebrand/exceptions.tsv
 #   cone/rebrand.sh bundle-scan  after a frontend build: no word Buzz in dist/ outside the kept runtime names
-#   cone/rebrand.sh restore      every path apply may have written back to HEAD
+#   cone/rebrand.sh restore      every path apply may have written back to HEAD, the carried patches last
 #   cone/rebrand.sh check        refuse a dirty tree, apply, scan, [--build: typecheck + frontend build + bundle-scan], restore
 #   cone/rebrand.sh measure      lines applied, the word counts printed as strings.tsv rows, restored
 #
@@ -67,6 +67,9 @@ refuse_dirty() {
 }
 
 cmd_apply() {
+  # The carried patches first: the rebrand counts and rewrites the patched
+  # tree, as the build compiles it (cone/README.md, "Carried patches").
+  cone/patches.sh apply
   verify_replacements
   apply_replacements
   node "$TRANSFORM" apply
@@ -75,6 +78,7 @@ cmd_apply() {
 cmd_restore() {
   # shellcheck disable=SC2046
   git checkout --quiet -- $(all_paths | while read -r p; do git ls-files --error-unmatch "$p" >/dev/null 2>&1 && printf '%s ' "$p"; done)
+  cone/patches.sh restore >/dev/null
   echo "rebrand restore: ok"
 }
 
@@ -97,6 +101,7 @@ cmd_bundle_scan() {
 cmd_measure() {
   refuse_dirty
   trap 'cmd_restore >/dev/null' EXIT
+  cone/patches.sh apply >/dev/null
   verify_replacements
   apply_replacements >/dev/null
   node "$TRANSFORM" apply-prefix >/dev/null

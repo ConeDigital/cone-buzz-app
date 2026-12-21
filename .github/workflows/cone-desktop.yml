@@ -105,7 +105,8 @@ jobs:
     # Not for a sign probe's tag: it builds nothing, so nothing needs it.
     if: github.event_name != 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/cone-desktop-v0.0.0-signprobe.')
     runs-on: macos-latest
-    timeout-minutes: 25
+    # The carried patches' tests compile the app crate cold (no cache).
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -165,6 +166,14 @@ jobs:
 
       - name: cone-rebrand-check
         run: just cone-rebrand-check
+
+      # The carried patches (cone/README.md, "Carried patches"): each still
+      # applies to this tree, and the tests it carries pass on the patched
+      # tree — on an upstream update above all. The builds apply them with
+      # the rebrand.
+      - name: cone-patches-test
+        timeout-minutes: 70
+        run: just cone-patches-test
 
   dispatch-inputs:
     name: Dispatch inputs
