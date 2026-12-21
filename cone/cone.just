@@ -139,6 +139,16 @@ cone-rebrand-check:
     . bin/activate-hermit >/dev/null
     cone/rebrand.sh check --build
 
+# The carried patches (cone/README.md, "Carried patches"): each applies to
+# this tree, and its own tests pass on the patched tree, which is then
+# restored. cone/rebrand.sh applies them around every build, check and measure.
+cone-patches-test:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . bin/activate-hermit >/dev/null
+    rustup toolchain install >/dev/null
+    cone/patches.sh test
+
 # Planted changes, each committed in a disposable worktree, each failing the
 # check naming the path (cone/rebrand-test.sh lists them).
 cone-rebrand-test:

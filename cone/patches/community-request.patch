@@ -1,0 +1,1063 @@
+diff --git a/crates/plugin-manager/src/automatic.rs b/crates/plugin-manager/src/automatic.rs
+index 4ad293438..eda2c33a9 100644
+--- a/crates/plugin-manager/src/automatic.rs
++++ b/crates/plugin-manager/src/automatic.rs
+@@ -626,6 +626,68 @@ mod tests {
+         ));
+     }
+ 
++    /// Guards the review gate for `host.communityPaths`: an automatic update
++    /// that adds community paths, or changes them, waits for the person.
++    #[test]
++    fn added_or_changed_community_paths_are_left_for_review() {
++        let fixture = Fixture::new();
++        let v1 = fixture.artifact("example.one", "export function apply() {} // 1", "");
++        fixture.policy(&[("example.one", &v1, AUTO)]);
++        let manager = fixture.manager();
++        fixture.apply(&manager);
++        let paths = |list: &str| format!(r#","host":{{"communityPaths":[{list}]}}"#);
++        let added = fixture.artifact(
++            "example.one",
++            "export function apply() {} // 2",
++            &paths(r#""/views/v1/""#),
++        );
++        fixture.policy(&[("example.one", &added, AUTO)]);
++        assert!(fixture.apply(&manager).is_empty(), "added paths wait");
++        assert_eq!(info(&manager, "example.one").unwrap().revision, v1.1);
++
++        // Reviewed and installed by the person, then a pin that changes them.
++        let reviewed = imports::prepare_url(
++            &added.0,
++            &added.1,
++            fixture.artifacts.borrow()[&added.0].clone(),
++        )
++        .unwrap()
++        .review_url_update(
++            &manager,
++            imports::ReviewedUrlUpdate {
++                id: "example.one".into(),
++                installed: crate::UrlSource {
++                    url: v1.0.clone(),
++                    sha256: v1.1.clone(),
++                },
++                sha256: added.1.clone(),
++            },
++        )
++        .unwrap();
++        reviewed
++            .install(&manager, &reviewed.preview.token, ".")
++            .unwrap();
++        assert_eq!(info(&manager, "example.one").unwrap().revision, added.1);
++        let changed = fixture.artifact(
++            "example.one",
++            "export function apply() {} // 3",
++            &paths(r#""/views/v2/""#),
++        );
++        fixture.policy(&[("example.one", &changed, AUTO)]);
++        assert!(fixture.apply(&manager).is_empty(), "changed paths wait");
++        assert_eq!(info(&manager, "example.one").unwrap().revision, added.1);
++
++        // The same paths with other code update with no click.
++        let same = fixture.artifact(
++            "example.one",
++            "export function apply() {} // 4",
++            &paths(r#""/views/v1/""#),
++        );
++        fixture.policy(&[("example.one", &same, AUTO)]);
++        assert_eq!(fixture.apply(&manager).len(), 1);
++        assert_eq!(info(&manager, "example.one").unwrap().revision, same.1);
++    }
++
+     #[test]
+     fn review_entries_and_manual_installs_are_left_alone() {
+         let fixture = Fixture::new();
+diff --git a/crates/plugin-manager/src/community.rs b/crates/plugin-manager/src/community.rs
+new file mode 100644
+index 000000000..8376cd933
+--- /dev/null
++++ b/crates/plugin-manager/src/community.rs
+@@ -0,0 +1,269 @@
++//! `host.communityPaths`: the path prefixes on the selected community's own
++//! host that `ctx.host.communityRequest` may reach, signed as the person.
++//!
++//! The prefixes live in the `/views/` namespace, which a community host
++//! reserves for services meant for plugins. It is an allowlist, not a
++//! denylist, so the relay's own API, git and media paths are never reachable
++//! through this capability. A request's path is checked here as text and
++//! again as the URL it parses to, so no spelling of it can leave its prefix.
++
++use crate::Result;
++
++/// The namespace every declared prefix lives in.
++pub const NAMESPACE: &str = "/views/";
++/// At most this many prefixes per manifest.
++pub const MAX_PREFIXES: usize = 4;
++/// The longest declared prefix.
++const MAX_PREFIX_BYTES: usize = 256;
++/// The longest path-and-query a request may name.
++pub const MAX_PATH_BYTES: usize = 2048;
++
++/// Checks a manifest's `host.communityPaths`.
++pub fn validate_prefixes(prefixes: &[String]) -> Result<()> {
++    if prefixes.len() > MAX_PREFIXES {
++        return Err("Too many community path declarations".into());
++    }
++    let mut seen = std::collections::HashSet::new();
++    for prefix in prefixes {
++        if !valid_prefix(prefix) || !seen.insert(prefix) {
++            return Err(
++                "Invalid community path declaration (an ASCII prefix under /views/ ending in /)"
++                    .into(),
++            );
++        }
++    }
++    Ok(())
++}
++
++/// One declared prefix: under `/views/`, ending in `/`, of ASCII letters,
++/// digits and `/_.-` only, with no empty, `.` or `..` segment.
++pub fn valid_prefix(prefix: &str) -> bool {
++    prefix.len() <= MAX_PREFIX_BYTES
++        && prefix.starts_with(NAMESPACE)
++        && prefix.ends_with('/')
++        && prefix
++            .bytes()
++            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'.' | b'-'))
++        && !prefix.contains("//")
++        && !prefix
++            .split('/')
++            .any(|segment| matches!(segment, "." | ".."))
++}
++
++/// The absolute URL a request for `path` goes to on `origin` (the selected
++/// community's `https://` origin), when `path` lies under one of `prefixes`.
++/// The URL serializes back to exactly `origin` + `path`, so what is signed
++/// is what the plugin named, byte for byte.
++pub fn request_url(origin: &url::Url, prefixes: &[String], path: &str) -> Result<url::Url> {
++    if prefixes.is_empty() {
++        return Err("Community paths are not declared".into());
++    }
++    if origin.scheme() != "https" || origin.host_str().is_none() {
++        return Err("Community requests require an HTTPS community".into());
++    }
++    let route = path.split_once('?').map_or(path, |(route, _)| route);
++    if path.len() > MAX_PATH_BYTES
++        || !route.starts_with('/')
++        || !path.bytes().all(|b| b.is_ascii_graphic())
++        || path.contains(['\\', '#'])
++        || route.contains("//")
++        || route
++            .split('/')
++            .any(|segment| matches!(segment, "." | ".."))
++        || encoded_separator(route)
++    {
++        return Err("Invalid community request path".into());
++    }
++    let base = origin.origin().ascii_serialization();
++    let url =
++        url::Url::parse(&format!("{base}{path}")).map_err(|_| "Invalid community request path")?;
++    // The parsed URL must be the same host and spell the path as given: the
++    // parser neither resolved a segment nor re-encoded a byte.
++    if url.origin() != origin.origin()
++        || &url[url::Position::BeforePath..] != path
++        || !url.username().is_empty()
++        || url.password().is_some()
++        || url.fragment().is_some()
++    {
++        return Err("Invalid community request path".into());
++    }
++    if !prefixes
++        .iter()
++        .any(|prefix| url.path().starts_with(prefix.as_str()))
++    {
++        return Err("Community request path is not declared".into());
++    }
++    Ok(url)
++}
++
++/// A percent-encoded dot, slash or backslash, in either case: a server that
++/// decodes it would see a segment or separator the checks above never saw.
++fn encoded_separator(route: &str) -> bool {
++    let lower = route.to_ascii_lowercase();
++    ["%2e", "%2f", "%5c"]
++        .iter()
++        .any(|encoded| lower.contains(encoded))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn prefixes(list: &[&str]) -> Vec<String> {
++        list.iter().map(|p| p.to_string()).collect()
++    }
++
++    fn origin() -> url::Url {
++        url::Url::parse("https://community.example.org").unwrap()
++    }
++
++    /// Guards the manifest rule: only `/views/` prefixes, well formed, at most four.
++    #[test]
++    fn manifest_prefixes_stay_in_the_views_namespace() {
++        assert!(validate_prefixes(&prefixes(&["/views/v1/"])).is_ok());
++        assert!(validate_prefixes(&prefixes(&["/views/v1/", "/views/profile_2.x-y/"])).is_ok());
++        assert!(validate_prefixes(&[]).is_ok());
++        for bad in [
++            "/api/",
++            "/",
++            "/views",
++            "/views/v1",
++            "/views/../api/",
++            "/views/./v1/",
++            "//views/",
++            "/views//v1/",
++            "views/v1/",
++            "/views/v1/?",
++            "/views/v1%2f/",
++            "/views/vé/",
++            "/views/v 1/",
++            "/Views/v1/",
++        ] {
++            assert!(validate_prefixes(&prefixes(&[bad])).is_err(), "{bad}");
++        }
++        let five = prefixes(&[
++            "/views/a/",
++            "/views/b/",
++            "/views/c/",
++            "/views/d/",
++            "/views/e/",
++        ]);
++        assert!(validate_prefixes(&five).is_err(), "five prefixes");
++        assert!(validate_prefixes(&five[..4]).is_ok());
++        assert!(validate_prefixes(&prefixes(&["/views/a/", "/views/a/"])).is_err());
++        let long = format!("/views/{}/", "a".repeat(MAX_PREFIX_BYTES));
++        assert!(validate_prefixes(&[long]).is_err());
++    }
++
++    /// Guards the manifest hookup: a plugin whose `host.communityPaths`
++    /// breaks the rule is refused like a bad `networkOrigins`.
++    #[test]
++    fn a_manifest_with_bad_community_paths_is_refused() {
++        let manifest = |paths: serde_json::Value| -> crate::Manifest {
++            serde_json::from_value(serde_json::json!({
++                "id": "example.page", "name": "Example", "apiVersion": 1,
++                "host": { "communityPaths": paths }
++            }))
++            .unwrap()
++        };
++        let good = manifest(serde_json::json!(["/views/v1/"]));
++        assert!(good.validate().is_ok());
++        assert_eq!(good.host.unwrap().community_paths, ["/views/v1/"]);
++        for bad in [
++            serde_json::json!(["/api/"]),
++            serde_json::json!(["/views/../api/"]),
++            serde_json::json!([
++                "/views/a/",
++                "/views/b/",
++                "/views/c/",
++                "/views/d/",
++                "/views/e/"
++            ]),
++        ] {
++            assert!(manifest(bad.clone()).validate().is_err(), "{bad}");
++        }
++    }
++
++    /// Guards the request rule: a path under a declared prefix, query allowed,
++    /// and the URL is exactly the origin followed by the path.
++    #[test]
++    fn a_request_reaches_only_a_declared_prefix_on_the_community() {
++        let declared = prefixes(&["/views/v1/"]);
++        let url = request_url(&origin(), &declared, "/views/v1/profile").unwrap();
++        assert_eq!(
++            url.as_str(),
++            "https://community.example.org/views/v1/profile"
++        );
++        let url = request_url(&origin(), &declared, "/views/v1/profile?id=a%20b&x=1").unwrap();
++        assert_eq!(
++            url.as_str(),
++            "https://community.example.org/views/v1/profile?id=a%20b&x=1"
++        );
++        assert_eq!(url.query(), Some("id=a%20b&x=1"));
++        assert!(request_url(&origin(), &declared, "/views/v1/").is_ok());
++        let port = url::Url::parse("https://community.example.org:8443").unwrap();
++        assert_eq!(
++            request_url(&port, &declared, "/views/v1/a")
++                .unwrap()
++                .as_str(),
++            "https://community.example.org:8443/views/v1/a"
++        );
++        assert_eq!(
++            request_url(&origin(), &[], "/views/v1/profile").unwrap_err(),
++            "Community paths are not declared"
++        );
++        for undeclared in [
++            "/views/v2/profile",
++            "/views/v1",
++            "/views/v10/a",
++            "/api/events",
++            "/",
++        ] {
++            assert_eq!(
++                request_url(&origin(), &declared, undeclared).unwrap_err(),
++                "Community request path is not declared",
++                "{undeclared}"
++            );
++        }
++    }
++
++    /// Guards against escaping the prefix: dot segments, encoded dots and
++    /// slashes, fragments, backslashes, control and non-ASCII bytes, another host.
++    #[test]
++    fn no_spelling_of_a_path_leaves_its_prefix() {
++        let declared = prefixes(&["/views/v1/"]);
++        for bad in [
++            "/views/v1/../../api/events",
++            "/views/v1/./a",
++            "/views/v1/..",
++            "/views/v1/%2e%2e/%2e%2e/api",
++            "/views/v1/%2E%2E/api",
++            "/views/v1/.%2e/api",
++            "/views/v1/a%2fb",
++            "/views/v1/a%2Fb",
++            "/views/v1/a%5cb",
++            "/views/v1/a#frag",
++            "/views/v1/a\\b",
++            "/views/v1//a",
++            "/views/v1/a\nb",
++            "/views/v1/a b",
++            "/views/v1/é",
++            "views/v1/a",
++            "//evil.example.org/views/v1/a",
++            "/views/v1/a\"b",
++            "/views/v1/<x>",
++            "/views/v1/a?q=it's",
++            "@evil.example.org/views/v1/a",
++        ] {
++            assert_eq!(
++                request_url(&origin(), &declared, bad).unwrap_err(),
++                "Invalid community request path",
++                "{bad:?}"
++            );
++        }
++        let long = format!("/views/v1/{}", "a".repeat(MAX_PATH_BYTES));
++        assert!(request_url(&origin(), &declared, &long).is_err());
++        let plain = url::Url::parse("http://community.example.org").unwrap();
++        assert!(request_url(&plain, &declared, "/views/v1/a").is_err());
++    }
++}
+diff --git a/crates/plugin-manager/src/lib.rs b/crates/plugin-manager/src/lib.rs
+index 0e556782a..48b21f287 100644
+--- a/crates/plugin-manager/src/lib.rs
++++ b/crates/plugin-manager/src/lib.rs
+@@ -16,6 +16,7 @@ use std::{
+ 
+ pub mod access;
+ pub mod automatic;
++pub mod community;
+ pub mod gateway;
+ pub mod imports;
+ pub mod managed;
+@@ -100,6 +101,10 @@ pub struct HostGrants {
+     pub commands: Vec<HostCommand>,
+     #[serde(default)]
+     pub network_origins: Vec<String>,
++    /// Path prefixes under `/views/` on the selected community's host that
++    /// `communityRequest` may reach, signed as the signed-in person.
++    #[serde(default, skip_serializing_if = "Vec::is_empty")]
++    pub community_paths: Vec<String>,
+     /// Programs the plugin may start as long-lived processes. Unlike a command,
+     /// a process takes stdin and the caller appends its own arguments.
+     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+@@ -588,6 +593,7 @@ impl Manifest {
+                     return Err("Invalid HTTPS origin declaration".into());
+                 }
+             }
++            community::validate_prefixes(&host.community_paths)?;
+         }
+         Ok(())
+     }
+diff --git a/src-tauri/build.rs b/src-tauri/build.rs
+index 141fe5847..35888b9d6 100644
+--- a/src-tauri/build.rs
++++ b/src-tauri/build.rs
+@@ -244,6 +244,7 @@ fn main() {
+             "plugin_host_run_command",
+             "plugin_host_call_context",
+             "plugin_host_request",
++            "plugin_host_community_request",
+             "plugin_host_request_bytes",
+             "plugin_host_post_bytes",
+             "plugin_host_read_page",
+diff --git a/src-tauri/capabilities/default.json b/src-tauri/capabilities/default.json
+index da94992ec..28e2d34a6 100644
+--- a/src-tauri/capabilities/default.json
++++ b/src-tauri/capabilities/default.json
+@@ -153,6 +153,7 @@
+     "allow-plugin-host-run-command",
+     "allow-plugin-host-call-context",
+     "allow-plugin-host-request",
++    "allow-plugin-host-community-request",
+     "allow-plugin-host-request-bytes",
+     "allow-plugin-host-post-bytes",
+     "allow-plugin-host-read-page",
+diff --git a/src-tauri/src/browser_permissions_tests.rs b/src-tauri/src/browser_permissions_tests.rs
+index 5d8e08917..fa2876c1a 100644
+--- a/src-tauri/src/browser_permissions_tests.rs
++++ b/src-tauri/src/browser_permissions_tests.rs
+@@ -180,6 +180,7 @@ fn native_command_permissions_isolate_webviews() {
+         "plugin_recover",
+         "plugin_host_run_command",
+         "plugin_host_request",
++        "plugin_host_community_request",
+         "plugin_host_post_bytes",
+         "plugin_host_upload",
+         "plugin_host_process_spawn",
+diff --git a/src-tauri/src/host_request.rs b/src-tauri/src/host_request.rs
+index 5d2b332b0..a4fe8615b 100644
+--- a/src-tauri/src/host_request.rs
++++ b/src-tauri/src/host_request.rs
+@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
+ use sha2::{Digest, Sha256};
+ use std::sync::{Mutex, OnceLock};
+ 
++pub(crate) mod community;
+ mod public_image;
+ mod public_page;
+ 
+diff --git a/src-tauri/src/host_request/community.rs b/src-tauri/src/host_request/community.rs
+new file mode 100644
+index 000000000..bb6d177a4
+--- /dev/null
++++ b/src-tauri/src/host_request/community.rs
+@@ -0,0 +1,359 @@
++//! `ctx.host.communityRequest`: an HTTPS request from a plugin to the host of
++//! the community the person has selected, under a path prefix its manifest
++//! declares in `host.communityPaths`, signed here with NIP-98 as the signed-in
++//! person so a service on that host knows who is asking. The plugin never sees
++//! the key, the event or the `Authorization` header: it names a path, and this
++//! module builds the URL, signs it and sends it, with `host.request`'s limits,
++//! header rules, transport and result.
++
++use std::collections::BTreeMap;
++
++use base64::{engine::general_purpose::STANDARD, Engine as _};
++use buzzodz_plugins::HostGrants;
++use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
++use serde::Deserialize;
++use sha2::{Digest, Sha256};
++
++use super::{
++    request_deadline, send_request_with_policy, validate_request, HostRequest, HostResponse,
++};
++use crate::identity::{EventTemplate, IdentityHost};
++use crate::{with_manager, PluginManager};
++
++/// NIP-98 HTTP Auth.
++const HTTP_AUTH_KIND: u16 = 27235;
++
++#[derive(Deserialize)]
++#[serde(rename_all = "camelCase", deny_unknown_fields)]
++pub(crate) struct CommunityRequest {
++    /// Path and optional query on the community's host, under a declared prefix.
++    path: String,
++    #[serde(default = "super::default_method")]
++    method: String,
++    #[serde(default)]
++    headers: BTreeMap<String, String>,
++    body: Option<String>,
++    timeout_ms: Option<u64>,
++}
++
++/// `community` is the selected community's `https://` origin, which the
++/// renderer's `ctx.host` supplies; the plugin's own call names no host.
++#[tauri::command]
++pub(crate) async fn plugin_host_community_request(
++    manager: tauri::State<'_, PluginManager>,
++    identity: tauri::State<'_, IdentityHost>,
++    id: String,
++    revision: String,
++    community: String,
++    request: CommunityRequest,
++) -> Result<HostResponse, String> {
++    let deadline = request_deadline(request.timeout_ms)?;
++    let origin = crate::relay::origin(&community)
++        .map_err(|_| "Community requests need the selected community's HTTPS address")?;
++    let operation = async {
++        let grants = with_manager(manager, move |manager| manager.host_grants(&id, &revision))
++            .await
++            .map_err(|_| "Community request is unavailable")?;
++        let (url, method, mut headers) = prepare(&origin, &grants, &request)?;
++        let event = identity
++            .sign(template(
++                &url,
++                method.as_str(),
++                request.body.as_deref(),
++                now()?,
++                nonce()?,
++            ))
++            .await?;
++        headers.insert(AUTHORIZATION, authorization(&event)?);
++        send_request_with_policy(url, method, headers, request.body, deadline, false).await
++    };
++    tokio::time::timeout(deadline, operation)
++        .await
++        .map_err(|_| "Community request timed out")?
++}
++
++/// The URL, method and headers to send, once the plugin's grant, the path,
++/// the method and its headers pass. `host.request`'s checks apply to the
++/// built URL; `authorization` is the app's alone.
++fn prepare(
++    origin: &url::Url,
++    grants: &HostGrants,
++    request: &CommunityRequest,
++) -> Result<(reqwest::Url, reqwest::Method, HeaderMap), String> {
++    let url =
++        buzzodz_plugins::community::request_url(origin, &grants.community_paths, &request.path)?;
++    if !matches!(request.method.as_str(), "GET" | "POST") {
++        return Err("Community requests are GET or POST".into());
++    }
++    if request.method == "GET" && request.body.is_some() {
++        return Err("A community GET request has no body".into());
++    }
++    if request
++        .headers
++        .keys()
++        .any(|name| name.eq_ignore_ascii_case("authorization"))
++    {
++        return Err("Host request header is not allowed".into());
++    }
++    validate_request(&HostRequest {
++        url: url.to_string(),
++        method: request.method.clone(),
++        headers: request.headers.clone(),
++        body: request.body.clone(),
++        timeout_ms: request.timeout_ms,
++    })
++}
++
++/// The unsigned NIP-98 event for one request: `u` is the absolute URL exactly
++/// as sent, query included; `payload` the SHA-256 of the body's bytes, only
++/// when there is a body; `nonce` fresh random bytes, so two identical
++/// requests in one second are two events (a service refuses a repeated id).
++fn template(
++    url: &reqwest::Url,
++    method: &str,
++    body: Option<&str>,
++    created_at: u64,
++    nonce: String,
++) -> EventTemplate {
++    let mut tags = vec![
++        vec!["u".to_owned(), url.as_str().to_owned()],
++        vec!["method".to_owned(), method.to_owned()],
++    ];
++    if let Some(body) = body {
++        tags.push(vec![
++            "payload".to_owned(),
++            hex::encode(Sha256::digest(body.as_bytes())),
++        ]);
++    }
++    tags.push(vec!["nonce".to_owned(), nonce]);
++    EventTemplate {
++        kind: HTTP_AUTH_KIND,
++        created_at,
++        tags,
++        content: String::new(),
++    }
++}
++
++/// 16 random bytes, as lowercase hex.
++fn nonce() -> Result<String, String> {
++    let mut bytes = [0u8; 16];
++    getrandom::fill(&mut bytes).map_err(|_| "Could not sign the community request")?;
++    Ok(hex::encode(bytes))
++}
++
++fn now() -> Result<u64, String> {
++    Ok(std::time::SystemTime::now()
++        .duration_since(std::time::UNIX_EPOCH)
++        .map_err(|_| "System clock is unavailable")?
++        .as_secs())
++}
++
++/// `Nostr <base64 of the signed event's JSON>`.
++fn authorization(event: &serde_json::Value) -> Result<HeaderValue, String> {
++    let json = serde_json::to_vec(event).map_err(|_| "Could not encode authentication")?;
++    HeaderValue::from_str(&format!("Nostr {}", STANDARD.encode(json)))
++        .map_err(|_| "Could not encode authentication".into())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn origin() -> url::Url {
++        url::Url::parse("https://community.example.org").unwrap()
++    }
++
++    fn granted() -> HostGrants {
++        HostGrants {
++            community_paths: vec!["/views/v1/".into()],
++            ..HostGrants::default()
++        }
++    }
++
++    fn request(path: &str, method: &str, body: Option<&str>) -> CommunityRequest {
++        CommunityRequest {
++            path: path.into(),
++            method: method.into(),
++            headers: BTreeMap::from([("accept".to_owned(), "application/json".to_owned())]),
++            body: body.map(str::to_owned),
++            timeout_ms: None,
++        }
++    }
++
++    /// Guards the grant: without `host.communityPaths` nothing is sent, even
++    /// a path an origin grant would cover.
++    #[test]
++    fn a_plugin_without_the_grant_is_refused() {
++        let origins_only = HostGrants {
++            network_origins: vec!["https://community.example.org".into()],
++            ..HostGrants::default()
++        };
++        assert_eq!(
++            prepare(
++                &origin(),
++                &origins_only,
++                &request("/views/v1/profile", "GET", None)
++            )
++            .unwrap_err(),
++            "Community paths are not declared"
++        );
++        let (url, method, headers) = prepare(
++            &origin(),
++            &granted(),
++            &request("/views/v1/profile?x=1", "GET", None),
++        )
++        .unwrap();
++        assert_eq!(
++            url.as_str(),
++            "https://community.example.org/views/v1/profile?x=1"
++        );
++        assert_eq!(method, reqwest::Method::GET);
++        assert_eq!(headers["accept"], "application/json");
++    }
++
++    /// Guards the method rule and the app's own `authorization` header, and
++    /// that `host.request`'s header rules still apply.
++    #[test]
++    fn refuses_other_methods_and_the_plugins_own_authorization() {
++        for method in ["PUT", "DELETE", "PATCH", "HEAD", "get"] {
++            assert_eq!(
++                prepare(&origin(), &granted(), &request("/views/v1/a", method, None)).unwrap_err(),
++                "Community requests are GET or POST",
++                "{method}"
++            );
++        }
++        assert!(prepare(
++            &origin(),
++            &granted(),
++            &request("/views/v1/a", "POST", Some("{}"))
++        )
++        .is_ok());
++        assert!(prepare(
++            &origin(),
++            &granted(),
++            &request("/views/v1/a", "GET", Some("{}"))
++        )
++        .is_err());
++        for name in [
++            "authorization",
++            "Authorization",
++            "AUTHORIZATION",
++            "Cookie",
++            "Host",
++        ] {
++            let mut input = request("/views/v1/a", "GET", None);
++            input.headers.insert(name.into(), "Nostr e30=".into());
++            assert_eq!(
++                prepare(&origin(), &granted(), &input).unwrap_err(),
++                "Host request header is not allowed",
++                "{name}"
++            );
++        }
++        let mut large = request("/views/v1/a", "POST", None);
++        large.body = Some("x".repeat(super::super::MAX_REQUEST_BYTES + 1));
++        assert!(prepare(&origin(), &granted(), &large).is_err());
++    }
++
++    /// Guards the event the service verifies: kind 27235, `u` exactly as
++    /// sent, `method`, `payload` only with a body, signed by the person's key.
++    #[tokio::test]
++    async fn signs_nip98_for_the_exact_request_with_the_persons_key() {
++        use nostr::event::Event;
++        let host = IdentityHost::fixture();
++        let viewer = host.viewer().await.unwrap();
++        let (url, _, _) = prepare(
++            &origin(),
++            &granted(),
++            &request("/views/v1/profile?id=7", "POST", Some("{\"a\":1}")),
++        )
++        .unwrap();
++        let event = host
++            .sign(template(
++                &url,
++                "POST",
++                Some("{\"a\":1}"),
++                1_700_000_000,
++                "ab".repeat(16),
++            ))
++            .await
++            .unwrap();
++        assert_eq!(event["kind"], 27235);
++        assert_eq!(event["created_at"], 1_700_000_000);
++        assert_eq!(event["content"], "");
++        assert_eq!(event["pubkey"], viewer.as_str());
++        assert_eq!(
++            event["tags"],
++            serde_json::json!([
++                ["u", "https://community.example.org/views/v1/profile?id=7"],
++                ["method", "POST"],
++                ["payload", hex::encode(Sha256::digest(b"{\"a\":1}"))],
++                ["nonce", "ab".repeat(16)]
++            ])
++        );
++        let parsed: Event = serde_json::from_value(event.clone()).unwrap();
++        parsed.verify().unwrap();
++        assert_eq!(parsed.pubkey.to_hex(), viewer);
++
++        // The header carries that event, base64 of its JSON.
++        let header = authorization(&event).unwrap();
++        let encoded = header.to_str().unwrap().strip_prefix("Nostr ").unwrap();
++        let decoded: serde_json::Value =
++            serde_json::from_slice(&STANDARD.decode(encoded).unwrap()).unwrap();
++        assert_eq!(decoded, event);
++
++        // No body, no payload tag.
++        let get = host
++            .sign(template(&url, "GET", None, 1_700_000_000, "cd".repeat(16)))
++            .await
++            .unwrap();
++        assert_eq!(
++            get["tags"],
++            serde_json::json!([
++                ["u", "https://community.example.org/views/v1/profile?id=7"],
++                ["method", "GET"],
++                ["nonce", "cd".repeat(16)]
++            ])
++        );
++        serde_json::from_value::<Event>(get)
++            .unwrap()
++            .verify()
++            .unwrap();
++    }
++
++    /// Guards replay safety on the service side: two identical requests in
++    /// the same second sign two events with different ids, each with its own
++    /// 16-byte nonce.
++    #[tokio::test]
++    async fn identical_requests_sign_different_events() {
++        let host = IdentityHost::fixture();
++        let (url, _, _) = prepare(
++            &origin(),
++            &granted(),
++            &request("/views/v1/profile", "GET", None),
++        )
++        .unwrap();
++        let mut ids = Vec::new();
++        let mut nonces = Vec::new();
++        for _ in 0..2 {
++            let event = host
++                .sign(template(&url, "GET", None, 1_700_000_000, nonce().unwrap()))
++                .await
++                .unwrap();
++            let tags = event["tags"].as_array().unwrap();
++            let nonce = tags.last().unwrap();
++            assert_eq!(nonce[0], "nonce");
++            let value = nonce[1].as_str().unwrap().to_owned();
++            assert!(
++                value.len() == 32
++                    && value
++                        .bytes()
++                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
++                "{value}"
++            );
++            nonces.push(value);
++            ids.push(event["id"].as_str().unwrap().to_owned());
++        }
++        assert_ne!(nonces[0], nonces[1]);
++        assert_ne!(ids[0], ids[1]);
++    }
++}
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index e23e6d9f7..e9103efe6 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -917,6 +917,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
+         plugin_host_run_command,
+         plugin_host_call_context,
+         plugin_host_request,
++        host_request::community::plugin_host_community_request,
+         plugin_host_request_bytes,
+         plugin_host_post_bytes,
+         plugin_host_read_page,
+diff --git a/src/app/PluginAccessReview.test.tsx b/src/app/PluginAccessReview.test.tsx
+index d7ff22e62..7a3e4e9cd 100644
+--- a/src/app/PluginAccessReview.test.tsx
++++ b/src/app/PluginAccessReview.test.tsx
+@@ -352,6 +352,40 @@ it.each([
+     ).toBeVisible();
+   },
+ );
++const communityPaths = (paths: readonly string[]): PluginManifest => ({
++  ...manifest(false),
++  host: { communityPaths: paths },
++});
++// Guards the install/update review: each declared community path is shown,
++// and an update that adds one counts as more access.
++it("discloses community paths and counts adding one as more access", () => {
++  render(
++    <PluginAccessReview
++      manifest={communityPaths(["/views/v1/", "/views/v2/"])}
++      previousManifest={communityPaths(["/views/v1/"])}
++    />,
++  );
++  expect(
++    within(
++      screen.getByRole("region", { name: "Added declarations" }),
++    ).getByRole("button", { name: /Ask your community at \/views\/v2\//u }),
++  ).toBeVisible();
++  expect(
++    pluginAccessIncreases(communityPaths(["/views/v1/"]), communityPaths([])),
++  ).toBe(true);
++  expect(
++    pluginAccessIncreases(
++      communityPaths(["/views/v2/"]),
++      communityPaths(["/views/v1/"]),
++    ),
++  ).toBe(true);
++  expect(
++    pluginAccessIncreases(
++      communityPaths(["/views/v1/"]),
++      communityPaths(["/views/v1/"]),
++    ),
++  ).toBe(false);
++});
+ const webhookGateway = (granted: boolean): PluginManifest => ({
+   ...manifest(false),
+   host: { webhookGateway: granted },
+diff --git a/src/app/PluginAccessReview.tsx b/src/app/PluginAccessReview.tsx
+index 7d684715f..aff2dbfe8 100644
+--- a/src/app/PluginAccessReview.tsx
++++ b/src/app/PluginAccessReview.tsx
+@@ -166,6 +166,23 @@ function hostDeclarations(
+       icon: GlobeIcon,
+       details: <code className={styles.sourcePath}>{origin}</code>,
+     })),
++    ...(manifest.host?.communityPaths ?? []).map((prefix) => ({
++      key: `community:${prefix}`,
++      signature: `Community path: ${prefix} · the selected community's host · signed as you`,
++      title: "Community path:",
++      name: `Community path ${prefix}`,
++      label: `Ask your community at ${prefix}, as you`,
++      hint: "Requests to this path on the community you have selected are signed with your identity, so the service there knows it is you.",
++      icon: GlobeIcon,
++      details: (
++        <p className="m-0">
++          Paths under <code className={styles.sourcePath}>{prefix}</code> on the
++          host of the community selected when the plugin asks, never another
++          host. Each request is signed with your identity; the plugin never sees
++          your key or the signature.
++        </p>
++      ),
++    })),
+     ...(manifest.host?.publicImages
+       ? [
+           {
+diff --git a/src/features/host/service.test.ts b/src/features/host/service.test.ts
+index a6643a844..1817155b4 100644
+--- a/src/features/host/service.test.ts
++++ b/src/features/host/service.test.ts
+@@ -237,6 +237,90 @@ it("routes HTTPS requests with plugin identity and rejects browser requests", as
+   await expect(plugin.host.request(request)).rejects.toThrow(/desktop plugin/);
+ });
+ 
++function communityContext(selected: string | null) {
++  const root = new Context();
++  new HostService(root);
++  root.provide("communityReader", {
++    snapshot: () => ({ selected, memberships: [] }),
++  } as unknown as Context["communityReader"]);
++  return root.extend({
++    pluginOwner: { id: "example.plugin", revision: "abc" },
++  });
++}
++
++// Guards the contract: the target is the community selected at the call, by
++// its https:// origin; the plugin names only a path, and never a host.
++it("sends community requests to the selected community as the plugin", async () => {
++  const response = { status: 200, headers: {}, body: "{}" };
++  vi.mocked(invoke).mockResolvedValue(response);
++  const plugin = communityContext("wss://community.example.org");
++  const signal = new AbortController().signal;
++  await expect(
++    plugin.host.communityRequest?.({
++      path: "/views/v1/profile",
++      method: "GET",
++      headers: { accept: "application/json" },
++      body: undefined,
++      timeoutMs: 15000,
++      signal,
++    }),
++  ).resolves.toEqual(response);
++  expect(invoke).toHaveBeenCalledWith("plugin_host_community_request", {
++    id: "example.plugin",
++    revision: "abc",
++    community: "https://community.example.org",
++    request: {
++      path: "/views/v1/profile",
++      method: "GET",
++      headers: { accept: "application/json" },
++      body: undefined,
++      timeoutMs: 15000,
++    },
++  });
++});
++
++// Guards the refusals before anything reaches the native command: outside
++// the desktop app, with no selected community, or after an abort.
++it("refuses community requests outside the desktop app, without a community or once aborted", async () => {
++  const input = { path: "/views/v1/profile" };
++  vi.mocked(isTauri).mockReturnValue(false);
++  await expect(
++    communityContext("wss://community.example.org").host.communityRequest?.(
++      input,
++    ),
++  ).rejects.toThrow(/desktop plugin/);
++  vi.mocked(isTauri).mockReturnValue(true);
++  await expect(
++    communityContext(null).host.communityRequest?.(input),
++  ).rejects.toThrow(/selected community/);
++  const aborted = new AbortController();
++  aborted.abort(new Error("stopped"));
++  await expect(
++    communityContext("wss://community.example.org").host.communityRequest?.({
++      ...input,
++      signal: aborted.signal,
++    }),
++  ).rejects.toThrow("stopped");
++  expect(invoke).not.toHaveBeenCalled();
++
++  // An abort while waiting rejects at once; a native refusal is an Error.
++  vi.mocked(invoke).mockReturnValueOnce(new Promise(() => {}));
++  const waiting = new AbortController();
++  const pending = communityContext(
++    "wss://community.example.org",
++  ).host.communityRequest?.({ ...input, signal: waiting.signal });
++  waiting.abort(new Error("gave up"));
++  await expect(pending).rejects.toThrow("gave up");
++  vi.mocked(invoke).mockRejectedValueOnce(
++    "Community request path is not declared",
++  );
++  await expect(
++    communityContext("wss://community.example.org").host.communityRequest?.(
++      input,
++    ),
++  ).rejects.toEqual(new Error("Community request path is not declared"));
++});
++
+ it.each(["request", "upload"] as const)(
+   "normalizes native %s string failures and preserves existing Errors",
+   async (operation) => {
+diff --git a/src/features/host/service.ts b/src/features/host/service.ts
+index 1130081cb..ed3c028e0 100644
+--- a/src/features/host/service.ts
++++ b/src/features/host/service.ts
+@@ -90,6 +90,20 @@ export type HostByteUpload = Readonly<{
+   /** At most 16 text fields, safe names, each value at most 8192 UTF-8 bytes. */
+   fields?: Readonly<Record<string, string>>;
+ }>;
++/** A request to the selected community's own host, at a path under a prefix
++ * the manifest declares in `host.communityPaths`. Desktop only. */
++export type HostCommunityRequest = Readonly<{
++  /** Path and optional query, such as `/views/v1/profile?id=1`. */
++  path: string;
++  method?: "GET" | "POST" | undefined;
++  headers?: Readonly<Record<string, string>> | undefined;
++  /** POST only. */
++  body?: string | undefined;
++  /** Native deadline in milliseconds, 1–180000. Defaults to 30000. */
++  timeoutMs?: number | undefined;
++  /** Stops waiting for the answer; a request already sent may still arrive. */
++  signal?: AbortSignal | undefined;
++}>;
+ export type HostResponse = Readonly<{
+   status: number;
+   headers: Readonly<Record<string, string>>;
+@@ -407,6 +421,12 @@ export interface Host {
+     signal: AbortSignal,
+   ) => Promise<readonly HostRepositoryFolder[]>;
+   request(input: HostRequest): Promise<HostResponse>;
++  /** Sends `input` to the host of the community the person has selected,
++   * signed natively with their key (NIP-98, `Authorization: Nostr …`), for
++   * a plugin whose manifest declares the path's prefix in
++   * `host.communityPaths`. The plugin never sees the key, the event or the
++   * header. Desktop only. */
++  communityRequest?: (input: HostCommunityRequest) => Promise<HostResponse>;
+   /** POST-only, desktop and compatible native host required. A repeated call
+    * authority rejects with unknown outcome, never resubmits or caches success.
+    * Blocks IPC-fallback resends only, not fresh calls or upstream retries.
+@@ -1142,6 +1162,37 @@ export class HostService extends Service implements Host, HostFileWrites {
+     }).catch(rethrow);
+   }
+ 
++  async communityRequest({
++    signal,
++    ...input
++  }: HostCommunityRequest): Promise<HostResponse> {
++    const owner = this.ctx.pluginOwner;
++    if (!owner || !isTauri())
++      throw new Error("Community requests require an installed desktop plugin");
++    signal?.throwIfAborted();
++    // The selected community at the time of the call; the plugin names none.
++    const selected = this.ctx.communityReader?.snapshot().selected;
++    const community = selected ? destinationUrl(selected) : undefined;
++    if (!community?.startsWith("https://"))
++      throw new Error(
++        "Community requests need a selected community with an HTTPS address",
++      );
++    const call = invoke<HostResponse>("plugin_host_community_request", {
++      id: owner.id,
++      revision: owner.revision,
++      community,
++      request: input,
++    }).catch(rethrow);
++    if (!signal) return call;
++    return new Promise<HostResponse>((resolve, reject) => {
++      const abort = () => reject(signal.reason);
++      signal.addEventListener("abort", abort, { once: true });
++      call
++        .then(resolve, reject)
++        .finally(() => signal.removeEventListener("abort", abort));
++    });
++  }
++
+   async requestOnce(
+     input: HostRequest,
+     { callId, isEligible }: HostRequestOnceOptions,
+diff --git a/src/plugins/api.ts b/src/plugins/api.ts
+index 36cc40132..f4755ea2e 100644
+--- a/src/plugins/api.ts
++++ b/src/plugins/api.ts
+@@ -47,6 +47,10 @@ export type PluginManifest = Readonly<{
+       }>;
+     }>[];
+     networkOrigins?: readonly string[];
++    /** Path prefixes on the selected community's own host that
++     * `host.communityRequest` may reach, signed as the signed-in person: at
++     * most 4, each under `/views/` and ending in `/`. Desktop only. */
++    communityPaths?: readonly string[];
+     /** Separate authority access; ordinary HTTPS grants never authorize a session. */
+     federatedIdentity?: Readonly<{
+       authority: string;

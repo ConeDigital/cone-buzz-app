@@ -10,7 +10,9 @@ there until every Mac has moved.
 **The fork stays shallow:** everything Cone adds is under `cone/`, plus one
 `import 'cone/cone.just'` line in the root `justfile` and
 `.github/workflows/cone-desktop.yml` and `cone-upstream.yml`. `just cone-shallow-check` refuses any
-other path, locally and on every pull request. Never change an upstream file.
+other path, locally and on every pull request. Never commit a change to an upstream file: an app
+change Cone needs before upstream has it is a carried patch under `cone/patches/` (below), applied
+to the working copy around the build as the rebrand is.
 The window says "Cone" too: the in-app rebrand (`cone-buzz-infra` Slice 51,
 ADR-364) rewrites the build's working copy and puts it back, so the tracked
 tree still differs from the tag under `cone/` only.
@@ -27,8 +29,9 @@ tree still differs from the tag under `cone/` only.
 | `windows-install-check.ps1`, `windows-signature-check.ps1` | what the installer lays down, checked on the runner (`-Signed`: every executable signed by the publisher and timestamped) |
 | `workflow-test.mjs` | which jobs of `cone-desktop.yml` run for which event and ref (the sign probe above all), the workflow's standing rules, and planted changes each failing a named check |
 | `Info.plist`, `icons/`, `make-assets.py` | the menu-bar name and the microphone usage string; the icons and DMG background, generated from `icons/source.png`; `icon.ico` (Windows only) is the mark full-bleed (`make-assets.py ico`) |
-| `cone.just` | `cone-desktop-build`, `cone-shallow-check`, `cone-build-env-check`, `cone-rebrand-check`, `cone-rebrand-test`, `cone-notarize-test`, `cone-updater-test`, `cone-upstream-test`, `cone-sign-test`, `cone-workflow-test` |
+| `cone.just` | `cone-desktop-build`, `cone-shallow-check`, `cone-build-env-check`, `cone-rebrand-check`, `cone-rebrand-test`, `cone-patches-test`, `cone-notarize-test`, `cone-updater-test`, `cone-upstream-test`, `cone-sign-test`, `cone-workflow-test` |
 | `rebrand.sh`, `rebrand/`, `rebrand-test.sh` | the in-app rebrand: the transform, its manifests and replacement pictures, its mutation test (below) |
+| `patches.sh`, `patches/` | the carried patches (below): each `<name>.patch`, its tests `<name>.test.sh` and what it adds `<name>.md` |
 | `upstream-watch.sh`, `upstream-test.sh` | the upstream watcher (below): the update pull request for each new stable tag, the tag after it merges, the workflow guard; their test |
 | `updater.pub` | the updater's public key (minisign `A11AAB7556EB3BE2`, the old app's), compiled into every build with the feed `https://buzz.cone.digital/desktop/2/latest.json` |
 | `sign-nested.sh` | signs the helpers Buzz 1.0 bundles in `Contents/Resources/bin` (Tauri leaves them linker-signed), then the app |
@@ -209,6 +212,43 @@ upstream added or dropped a use of that name: decide which. A hash in
 `replacements.tsv` — `git diff <old> <new> -- <path>`, carry the change into
 `rebrand/files/<path>` or say why not, then update the hash. A residue —
 a row or an exception with a reason.
+
+## Carried patches
+
+An app change Cone needs that upstream does not have — a plugin capability,
+say — is a patch, `cone/patches/<name>.patch`, a diff against the pinned
+upstream tree, never a commit to an upstream file. `cone/rebrand.sh apply`
+applies every patch first (in name order) and `cone/rebrand.sh restore`
+takes them back last, so every build (`cone-desktop-build`,
+`cone/windows-build.sh compile`), `rebrand.sh check` and `rebrand.sh measure`
+works on the patched tree, and the tree is upstream's again afterwards.
+`strings.tsv` counts the patched tree: a patch that adds the word changes a
+count, measured as usual. `cone/patches.sh apply` refuses when a path a patch
+touches is not as HEAD has it, and when a patch no longer applies, naming it.
+
+| Patch | What | Tests |
+|-------|------|-------|
+| `community-request` | `ctx.host.communityRequest` and the manifest grant `host.communityPaths`: a plugin's HTTPS request to the selected community's own host under `/views/…`, signed natively as the person (NIP-98); [`patches/community-request.md`](patches/community-request.md) | `patches/community-request.test.sh`: the plugin manager's grant and update-review tests, the app crate's command, signing and permission tests, the host and access-review Vitest files |
+
+`just cone-patches-test` (every pull request, in *Shallow fork*) applies each
+patch to a clean tree, runs its `<name>.test.sh` and restores: it compiles the
+app crate's tests, half an hour cold on the runner.
+
+**Change a patch:** in a scratch worktree, `cone/patches.sh apply`, edit, run
+its tests, then write it back and restore:
+
+```bash
+git add -N $(cone/patches.sh paths)   # the files the patch adds
+git diff -- $(cone/patches.sh paths) > cone/patches/<name>.patch
+git reset -q && cone/patches.sh restore
+```
+
+A new file the patch adds that is not yet in it goes into the `git diff`
+paths by hand. **When a patch no longer applies on an upstream update**
+(the watcher's `rebrand.sh` measure or check fails naming it): apply it with
+`git apply -3 cone/patches/<name>.patch`, resolve the conflicts in upstream's
+new code, run its tests, regenerate it as above and commit the patch on the
+update branch. Retire a patch when upstream ships the change.
 
 ## Upstream update
 
