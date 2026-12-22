@@ -632,6 +632,7 @@ export function createUnread({
   quietAgents,
   notify = (listener) => listener(),
   follows = memoryThreadFollows(),
+  followTaggedThreads = false,
   incrementalInbox = true,
   foldTiming,
 }: {
@@ -647,6 +648,9 @@ export function createUnread({
   quietAgents?: QuietAgentView;
   notify?: (listener: () => void) => void;
   follows?: ThreadFollowStorage;
+  /** When relay Activity is on, a non-quiet reply tagging the viewer
+   * automatically follows the thread unless the relay lists it muted. */
+  followTaggedThreads?: boolean;
   /** Off, every Inbox projection rebuilds all channels. */
   incrementalInbox?: boolean;
   /** Durations of uncached channel folds, for shadow diagnostics. */
@@ -1082,8 +1086,20 @@ export function createUnread({
   const own = new Map<string, string>();
   const joined = new Set<string>();
   // `channel:root` of every thread the viewer wrote or replied in, from
-  // retained messages and lookup witnesses: the automatic follow.
+  // retained messages and lookup witnesses: the permanent automatic follow.
   const ownThreads = new Set<string>();
+  // `channel:root` of every thread where a retained non-quiet reply explicitly
+  // tagged the viewer (when `followTaggedThreads` is on). Kept separate from
+  // `ownThreads` so relay mutes override it and Mark as unread still saves an
+  // explicit follow.
+  const taggedThreads = new Set<string>();
+  /** Threads the relay lists as muted, by `channel:root`; undefined until the
+   * relay's list is read. Suppresses tag-only automatic follows, all of them
+   * while undefined, keeping direct mentions and own participation. */
+  let mutedThreads: ReadonlySet<string> | undefined;
+  const autoFollows = (key: string) =>
+    ownThreads.has(key) ||
+    (taggedThreads.has(key) && mutedThreads?.has(key) === false);
   // Relay lookups for parents the sampled window cannot decide. They are kept
   // apart from counted evidence: fetched events never count, never fill the
   // window and survive its overflow reset, because whether the viewer wrote or
@@ -1242,20 +1258,27 @@ export function createUnread({
   function indexContent(event: RelayEvent) {
     const channel = channelOf(event);
     if (!channel) return;
-    const reference = threadReference(event);
-    const parentId = reference?.parentId;
+    const entry = evidenceOf(event, channel);
+    const { parentId, threadRootId } = entry;
     if (event.pubkey === viewer) {
       own.set(event.id, channel);
-      ownThreads.add(conversationKey(channel, reference?.rootId ?? event.id));
+      ownThreads.add(conversationKey(channel, threadRootId ?? event.id));
       if (parentId) {
         joined.add(`${channel}:${parentId}`);
         // A later reply of the viewer outlives the window that showed it.
         const lookup = lookups.get(conversationKey(channel, parentId));
         if (lookup?.done) witness(lookup, event);
       }
+    } else if (
+      followTaggedThreads &&
+      threadRootId !== undefined &&
+      entry.mentioned &&
+      !entry.quiet &&
+      (!entry.agentQuiet || agentMention(entry))
+    ) {
+      taggedThreads.add(conversationKey(channel, threadRootId));
     }
     const rows = byChannel.get(channel) ?? [];
-    const entry = evidenceOf(event, channel);
     rows.push(entry);
     byChannel.set(channel, rows);
     byId.set(event.id, entry);
@@ -1293,6 +1316,7 @@ export function createUnread({
     own.clear();
     joined.clear();
     ownThreads.clear();
+    taggedThreads.clear();
     for (const event of events.values()) {
       markReferenced(event);
       indexFoldInput(event);
@@ -1387,11 +1411,13 @@ export function createUnread({
       : choices().get(conversationKey(channelId, threadRootId));
   /** The reply is in a conversation the viewer is part of in its own channel:
    * the viewer follows its thread, or (without an explicit choice) wrote or
-   * replied anywhere in that thread, wrote the parent, or also replied to the
-   * same parent. Undecided parents are not members until their lookup finishes.
-   * A finished lookup counts only through `ownThreads`, under the root its
-   * witness names, so the reply's own root decides it and the label and the
-   * effect read one set even if replies to one parent disagree on its root. */
+   * replied anywhere in that thread, was explicitly tagged in an unmuted thread
+   * (when `followTaggedThreads` is on), wrote the parent, or also replied to
+   * the same parent. Undecided parents are not members until their lookup
+   * finishes. A finished lookup counts only through `ownThreads`, under the
+   * root its witness names, so the reply's own root decides it and the label
+   * and the effect read one set even if replies to one parent disagree on its
+   * root. */
   const conversation = (entry: Evidence) => {
     const { parentId, channelId, threadRootId } = entry;
     if (!parentId) return false;
@@ -1399,7 +1425,7 @@ export function createUnread({
     if (explicit !== undefined) return explicit;
     return (
       (threadRootId !== undefined &&
-        ownThreads.has(conversationKey(channelId, threadRootId))) ||
+        autoFollows(conversationKey(channelId, threadRootId))) ||
       own.get(parentId) === channelId ||
       joined.has(conversationKey(channelId, parentId))
     );
@@ -3090,6 +3116,7 @@ export function createUnread({
       return;
     }
     const changed = new Set<string>();
+    let participationChanged = false;
     for (const [channelId, rows] of byChannel) {
       const named = quietAgents.names(channelId);
       if (!named && !listChanged) continue;
@@ -3098,6 +3125,7 @@ export function createUnread({
         if (entry.agentQuiet) {
           if (!listChanged || !entry.mentioned) continue;
           changed.add(channelId);
+          if (entry.threadRootId !== undefined) participationChanged = true;
           // Remember how mentions count while the conversation is listed.
           const mentions = named
             ? quietAgents.match(channelId, quietRoot(entry.event))?.mentions
@@ -3106,9 +3134,12 @@ export function createUnread({
         } else if (named && quietAgent(entry.event, channelId)) {
           entry.agentQuiet = true;
           changed.add(channelId);
+          if (entry.mentioned && entry.threadRootId !== undefined)
+            participationChanged = true;
         }
       }
     }
+    if (followTaggedThreads && participationChanged) indexed = false;
     if (changed.size) publish(changed);
   }
   const stopQuietAgents = quietAgents?.subscribe(() =>
@@ -4324,8 +4355,9 @@ export function createUnread({
       if (explicit !== undefined) return explicit;
       indexEvidence();
       // The reference's automatic follow, which `conversation` applies to
-      // every reply under the root: the viewer wrote or replied in the thread.
-      return ownThreads.has(key);
+      // every reply under the root: the viewer wrote or replied in the thread,
+      // or was tagged in an unmuted thread when `followTaggedThreads` is on.
+      return autoFollows(key);
     },
     async follow(channelId, rootId, following) {
       if (closed || !allowed(channelId) || !/^[0-9a-f]{64}$/i.test(rootId))
@@ -5088,17 +5120,23 @@ export function createUnread({
       );
       endCoveredLocal();
       // A reply in a thread you don't follow would never show as unread, so
-      // marking it follows the thread, as replying would.
+      // marking it follows the thread, as replying would. Save an explicit
+      // follow when only a temporary tag (not an explicit choice or own
+      // participation) follows the thread, so deleting or evicting the tag
+      // keeps the reminder visible.
       const root =
         target.kind === "message"
           ? byId.get(target.messageId)?.rootId
           : undefined;
       const rootEvent = root ? events.get(root) : undefined;
+      indexEvidence();
+      const lastingFollow = (key: string) =>
+        choices().get(key) ?? ownThreads.has(key);
       if (
         root &&
         !isDm(target.channelId) &&
         !(rootEvent && agentAudience(rootEvent)) &&
-        !capability.following(target.channelId, root)
+        !lastingFollow(conversationKey(target.channelId, root.toLowerCase()))
       )
         // The mark is saved; a follow that fails to save leaves it standing.
         void capability
@@ -5414,6 +5452,27 @@ export function createUnread({
       retaining = false;
       void readEdits();
     }
+  }
+  /** Replaces the threads the relay lists as muted; undefined when its list
+   * isn't read yet. */
+  function setMutedThreads(
+    threads: readonly Readonly<{ channelId: string; id: string }>[] | undefined,
+  ) {
+    if (closed) return;
+    indexEvidence();
+    const before = new Set([...taggedThreads].filter(autoFollows));
+    mutedThreads =
+      threads &&
+      new Set(
+        threads.map(({ channelId, id }) =>
+          conversationKey(channelId, id.toLowerCase()),
+        ),
+      );
+    const changed = new Set<string>();
+    for (const key of taggedThreads)
+      if (before.has(key) !== autoFollows(key))
+        changed.add(key.slice(0, key.indexOf(":")));
+    if (changed.size) followsChanged(changed);
   }
   async function resolvePreviewsForCarryover(
     targets: readonly Readonly<{
@@ -6255,6 +6314,7 @@ export function createUnread({
     retain,
     repairs: () => repairs,
     rememberDeletions,
+    setMutedThreads,
     purge,
     /** `covered`: the membership route's replay was continuous, so read state
      * resumes from it instead of reading its snapshot again. */

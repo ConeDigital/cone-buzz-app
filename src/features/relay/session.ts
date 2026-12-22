@@ -2253,6 +2253,9 @@ export function createRelaySession(
       : {}),
     notify,
     follows: threadFollows,
+    followTaggedThreads: Boolean(
+      transport?.activityApi && activityMode === "on",
+    ),
     foldTiming,
   });
   threadRoot = unread.threadRoot;
@@ -2312,6 +2315,29 @@ export function createRelaySession(
       })
     : unread.capability;
   if (relayActivity && activityMode === "on") {
+    // Sync relay-muted thread rows so a local tag never overrides a muted
+    // thread's later untagged replies. Saved rows can predate a mute made
+    // elsewhere, so wait for this session's first read.
+    let mutedRows:
+      | ReturnType<typeof relayActivity.snapshot>["rows"]
+      | undefined;
+    const syncMutedThreads = () => {
+      const rows = relayActivity.isRefreshed
+        ? relayActivity.snapshot().rows
+        : undefined;
+      if (rows === mutedRows) return;
+      mutedRows = rows;
+      unread.setMutedThreads(
+        rows &&
+          [...rows.values()].filter(
+            (row) => row.kind === "thread" && row.muted,
+          ),
+      );
+    };
+    const stopMutedThreads = relayActivity.subscribe(syncMutedThreads);
+    lifetime.signal.addEventListener("abort", stopMutedThreads, {
+      once: true,
+    });
     // Activity lists conversations from their messages, and a repair reads only
     // the newest across many channels. Read what the relay's other unread DM,
     // Solo and thread rows show; a thread also needs its root to open. Once per

@@ -1367,3 +1367,109 @@ it("edits give way to message reads, and are not read after a repair that evicts
   await settle();
   expect(h.edited).toHaveLength(4);
 });
+
+it("a tag makes later untagged replies count once the relay's list is read, except in threads it lists as muted", async () => {
+  const peer = keypair();
+  const viewer = keypair();
+  const activeRoot = message(peer, CHANNEL, "active thread", 10);
+  const activeTag = message(peer, CHANNEL, "hi @viewer", 11, [
+    ["e", activeRoot.id, "", "root"],
+    ["e", activeRoot.id, "", "reply"],
+    ["p", viewer.pubkey],
+  ]);
+  const activeLater = message(peer, CHANNEL, "follow-up", 12, [
+    ["e", activeRoot.id, "", "root"],
+    ["e", activeRoot.id, "", "reply"],
+  ]);
+  const mutedRoot = message(peer, CHANNEL, "muted thread", 13);
+  const mutedTag = message(peer, CHANNEL, "muted @viewer", 14, [
+    ["e", mutedRoot.id, "", "root"],
+    ["e", mutedRoot.id, "", "reply"],
+    ["p", viewer.pubkey],
+  ]);
+  const mutedLater = message(peer, CHANNEL, "after mute", 15, [
+    ["e", mutedRoot.id, "", "root"],
+    ["e", mutedRoot.id, "", "reply"],
+  ]);
+  const mutedRow = threadRow(mutedRoot.id, CHANNEL, {
+    unread: false,
+    preview: mutedLater.id,
+  });
+  const lookups: ReadFilter[] = [];
+  let answer: (response: Response) => void = () => {};
+  const answered = new Promise<Response>((resolve) => {
+    answer = resolve;
+  });
+  const h = setup(
+    // Saved before the thread was muted on another device.
+    memoryStorage(
+      { v: 1, marker: "100.5", rows: [mutedRow], totals: totals() },
+      CARRIED_FLAGS,
+    ),
+    "1",
+    peer,
+    viewer,
+    {
+      activityApi: { request: async () => (await answered).clone() },
+      query: async (filters) => {
+        for (const filter of filters)
+          if (filter.authors && filter["#e"]) lookups.push(filter);
+        return [];
+      },
+    },
+  );
+  h.receive([
+    metadata(h.relayKey, CHANNEL, "general"),
+    roster(h.relayKey, CHANNEL, [viewer.pubkey, peer.pubkey]),
+  ]);
+  const live = { phase: "live", channelId: CHANNEL } as const;
+  h.receive([activeRoot, activeTag, mutedRoot, mutedTag, mutedLater], live);
+
+  const activeTarget = {
+    kind: "thread" as const,
+    channelId: CHANNEL,
+    rootId: activeRoot.id,
+  };
+  const mutedTarget = {
+    kind: "thread" as const,
+    channelId: CHANNEL,
+    rootId: mutedRoot.id,
+  };
+  // Until the relay answers, only the mentions themselves count.
+  expect(h.session.unread.attention(CHANNEL, mutedTag.id)).toMatchObject({
+    category: "mention",
+    unread: true,
+  });
+  expect(h.session.unread.attention(CHANNEL, mutedLater.id).unread).toBe(false);
+  expect(h.session.unread.following(CHANNEL, activeRoot.id)).toBe(false);
+
+  answer(
+    Response.json({
+      rows: [{ ...mutedRow, state: "muted" }],
+      totals: totals(),
+      marker: "100.6",
+      next: null,
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(h.session.unread.following(CHANNEL, activeRoot.id)).toBe(true),
+  );
+  expect(h.session.unread.following(CHANNEL, mutedRoot.id)).toBe(false);
+  h.receive([activeLater], live);
+  await vi.waitFor(() =>
+    expect(h.session.unread.attention(CHANNEL, mutedLater.id)).toMatchObject({
+      status: "ineligible",
+      unread: false,
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(h.session.unread.inbox().items.filter(hasUnread)).toMatchObject([
+      { target: mutedTarget, preview: "muted @viewer" },
+      { target: activeTarget, preview: "follow-up" },
+    ]),
+  );
+  await Promise.resolve();
+  expect(lookups.some((filter) => filter["#e"]?.includes(activeRoot.id))).toBe(
+    false,
+  );
+});
