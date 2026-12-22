@@ -2855,23 +2855,19 @@ it("pages past the viewer's nested replies, even ones sent in the same second", 
   const parent = message(author, channel, "parent", 701, [
     ["e", root.id, "", "reply"],
   ]);
-  const nested = Array.from({ length: 60 }, (_, n) =>
+  const nested = Array.from({ length: 99 }, (_, n) =>
     mine(`nested ${n}`, 700, parent.id),
   );
-  // Sent in one second, so only the offset orders them. One of the others has
-  // a lower ID, so the relay lists it first.
-  const pair = ["1", "900"].map((ms) =>
-    message(viewer, channel, `at ${ms}`, 5, [
+  // Sent in one second, so only the offset orders them. The relay lists the
+  // earlier one first, by its lower ID, and it ends the second page.
+  const at = (ms: string, content = `at ${ms}`) =>
+    message(viewer, channel, content, 5, [
       ["e", root.id, "", "reply"],
       ["ms", ms],
-    ]),
-  );
-  while (pair.every((event) => event.id >= (pair.at(-1)?.id ?? "")))
-    pair.unshift(
-      message(viewer, channel, `at 0 ${pair.length}`, 5, [
-        ["e", root.id, "", "reply"],
-      ]),
-    );
+    ]);
+  const pair = [at("1"), at("900")];
+  for (let n = 1; (pair[0]?.id ?? "") > (pair[1]?.id ?? ""); n++)
+    pair.splice(0, 2, at("1", `at 1, try ${n}`), at("900", `at 900, try ${n}`));
   const h = await longThread([parent, ...nested, ...pair]);
   const view = h.session.thread(channel, root.id, lookingUp);
   await view.refresh();
@@ -2880,9 +2876,9 @@ it("pages past the viewer's nested replies, even ones sent in the same second", 
     true,
   );
   await vi.waitFor(() =>
-    expect(view.snapshot().earlierOwn).toMatchObject({ content: "at 900" }),
+    expect(view.snapshot().earlierOwn).toMatchObject({ id: pair[1]?.id }),
   );
-  expect(lookups(h.requests)).toBe(2);
+  expect(lookups(h.requests)).toBe(3);
 });
 
 it("looks for an earlier message once the loaded one is deleted", async () => {
@@ -3121,6 +3117,8 @@ it("stops after four pages of replies deleted since the relay answered", async (
   const h = await setup((f) => {
     if (f.ids || f.thread_window)
       return serving(Array.from({ length: 30 }, (_, n) => reply(n)))(f);
+    // The rest of the second a page ends in.
+    if (f.since !== undefined) return [];
     if (f.authors) {
       const newest = 9_000 - 50 * page++;
       return Array.from({ length: 50 }, (_, n) =>
@@ -3134,7 +3132,9 @@ it("stops after four pages of replies deleted since the relay answered", async (
   await vi.waitFor(() => expect(view.snapshot().earlierOwn).toBe("unknown"), {
     timeout: 4_000,
   });
-  expect(lookups(h.requests)).toBe(4);
+  expect(
+    h.requests.filter(([f]) => f?.authors && f.since === undefined),
+  ).toHaveLength(4);
   // Two reads of deletions a page: the newest reply's, then the others'.
   expect(h.requests.filter(([f]) => f?.kinds?.includes(40003))).toHaveLength(8);
   expect(view.snapshot().replies).toHaveLength(10);
