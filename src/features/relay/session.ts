@@ -5685,6 +5685,8 @@ export function createRelaySession(
         channels.queries.subscribeList(listener, { traffic: false }),
       subscribeMuted: (listener) =>
         sidebarPreferences.queries.subscribe(listener),
+      relayAuthor: transport?.relayAuthor,
+      follow: (filters, sink) => traffic?.followOwn?.(filters, sink),
     });
   const isBadgeReady = () => {
     const list = channels.queries.list();
@@ -6297,6 +6299,7 @@ export function createRelaySession(
         liveSnapshot.status === "connected"
       ) {
         liveGeneration++;
+        relayBinding?.interrupted();
         // Reminder catch-up waits for the recovery read after re-establishment.
         reminders?.stale();
         retryAttended();
