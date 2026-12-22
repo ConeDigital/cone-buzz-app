@@ -2233,6 +2233,7 @@ export function createRelaySession(
     broadcastName: transport?.readState
       ? `buzz-read-state:${readScope}`
       : undefined,
+    showRelay: activityMode === "on",
   });
   void reads.ready.then(() => threadFollows.refresh());
   const unread = createUnread({
@@ -5618,6 +5619,7 @@ export function createRelaySession(
     relayActivity &&
     bindRelayActivity({
       store: relayActivity,
+      follows: threadFollows,
       sentHere: (id) => localEvidence().has(id),
       followerMuted: followerMutedPreference,
       source: {
@@ -5640,6 +5642,7 @@ export function createRelaySession(
             .map((channel) => ({
               id: channel.id,
               dm: channel.channelType === "dm",
+              ...(channel.pending ? { pending: true as const } : {}),
             })),
         // Wait for a complete roster AND all channel metadata so archived/hidden
         // status is known before carryover commits.
