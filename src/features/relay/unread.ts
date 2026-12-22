@@ -3,7 +3,7 @@ import {
   type ActivityRow,
   type ActivityTarget,
 } from "./activity-api";
-import { cachedByteSize } from "./budget";
+import { cachedByteSize, listByteSize } from "./budget";
 import { channelRowChannel, channelRowKind, viewerMember } from "./membership";
 import type { ProfileQueries } from "./profile-directory";
 import { workflowOwner } from "./workflow-attribution";
@@ -3183,8 +3183,10 @@ export function createUnread({
     const owners = channelOwnership((targetId) => retained.get(targetId));
     for (const [id, event] of retained) {
       const channels = owners(event);
-      if (!channels || [...channels].some((channel) => !allowed(channel)))
+      if (!channels || [...channels].some((channel) => !allowed(channel))) {
         events.delete(id);
+        unedited.delete(id);
+      }
     }
     pruneRoots();
     indexed = false;
@@ -3334,6 +3336,7 @@ export function createUnread({
     retracted.clear();
     forgetDeletions();
     witnesses.clear();
+    unedited.clear();
     failures = 0;
     if (retry) clearTimeout(retry);
     retry = undefined;
@@ -3568,14 +3571,74 @@ export function createUnread({
       resolving = false;
     }
   }
+  /** Held messages a repair or `retain` added, until their edits are read. */
+  const unedited = new Set<string>();
+  let evictions = 0;
+  /** `evictions` when the last successful repair began. */
+  let settledEvictions = 0;
+  /** The page of edits being read; aborted when a message read needs its slot. */
+  let editPage: AbortController | undefined;
+  /** Reads their edits: the relay honors `include_aux` only on window and
+   * thread reads. One page at a time, and only while no message read needs the
+   * slot. The original text stays if a page fails, or if its edits would push
+   * messages out of a full window; the pages after it wait for the next pass,
+   * as does a page that was stopped or whose access changed. */
+  async function readEdits() {
+    if (editPage) return;
+    try {
+      // After a failed repair, edits would mark its partial sample as observed.
+      // After an eviction they wait for a repair that evicts nothing, so a full
+      // window does not fetch the same ones every time.
+      while (
+        !closed &&
+        !refresh &&
+        !retaining &&
+        !owing &&
+        evictions === settledEvictions
+      ) {
+        const generation = epoch;
+        const ids = [...unedited].slice(0, 500);
+        if (!ids.length) return;
+        for (const id of ids) unedited.delete(id);
+        const page = new AbortController();
+        editPage = page;
+        const found = await reader
+          .read([{ kinds: [40003], "#e": ids, limit: 500 }], {
+            signal: AbortSignal.any([lookupSignal(), page.signal]),
+            priority: "background",
+          })
+          .catch((cause) => {
+            if (!page.signal.aborted && generation === epoch) throw cause;
+          });
+        if (!found || closed || owing || generation !== epoch) {
+          for (const id of ids) if (events.has(id)) unedited.add(id);
+          continue;
+        }
+        const edits = withDeletions(
+          found.filter(eventVisibility(allowed, (id) => events.get(id))),
+        );
+        if (
+          events.size + edits.length > EVIDENCE_EVENTS ||
+          bytes + listByteSize(edits) > EVIDENCE_BYTES
+        )
+          return;
+        admit(edits);
+      }
+    } catch {
+    } finally {
+      editPage = undefined;
+    }
+  }
   async function repair(priority: Priority = "foreground") {
     requested = true;
     if (closed) return;
     if (refresh) return refresh;
+    editPage?.abort();
     repairAgain = false;
     inboxLoading = true;
     const generation = epoch;
     const reset = resets;
+    const evictedBefore = evictions;
     const current = () => !closed && generation === epoch && reset === resets;
     refresh = (async () => {
       await reads.ensure();
@@ -3596,7 +3659,7 @@ export function createUnread({
         return;
       }
       try {
-        // The relay caps aggregate explicit #h values at 128 per request.
+        // The relay caps #h values at 2048 per request; each batch asks for 128.
         // Keep roster scope: an unscoped read also includes unjoined open channels.
         // Each bounded batch owns its queue-inclusive deadline after marker sync;
         // optional profiles must not block the initial user-visible observation.
@@ -3641,7 +3704,7 @@ export function createUnread({
             else capped.set(id, cut);
           // Accepting notifies subscribers (the Inbox after its window), and one
           // may refresh from there.
-          if (!accept(result) || !current()) return;
+          if (!accept(result, unedited) || !current()) return;
           // The mark is anchored on what the relay returned, not the clock: a
           // skewed clock or a future-dated event cannot move the window past
           // unseen history. Only a read that returned fewer than its limit saw
@@ -3660,6 +3723,7 @@ export function createUnread({
         }
         freshness = "observed";
         owing = false;
+        settledEvictions = evictedBefore;
         error = undefined;
         sampled = true;
         repairs++;
@@ -3681,6 +3745,7 @@ export function createUnread({
       inboxLoading = false;
       publish();
       if (!closed && repairAgain) void repair();
+      void readEdits();
     });
     publish();
     return refresh;
@@ -3814,6 +3879,7 @@ export function createUnread({
       events.size < EVIDENCE_LOW_EVENTS && bytes + size <= EVIDENCE_LOW_BYTES;
     const drop = (event: RelayEvent) => {
       if (!events.delete(event.id)) return;
+      unedited.delete(event.id);
       bytes -= eventBytes(event);
       if (contentKind(event)) {
         const channel = channelOf(event);
@@ -3900,8 +3966,8 @@ export function createUnread({
       }
     }
   }
-  function accept(received: readonly RelayEvent[]) {
-    if (closed) return false;
+  /** `received` and the remembered deletions of its events. */
+  function withDeletions(received: readonly RelayEvent[]) {
     const incoming = new Map(received.map((event) => [event.id, event]));
     const visible = eventVisibility(
       allowed,
@@ -3910,9 +3976,18 @@ export function createUnread({
     for (const { id } of received)
       for (const deletion of deletionsByTarget.get(id) ?? [])
         if (visible(deletion)) incoming.set(deletion.id, deletion);
-    const batch = [...incoming.values()];
+    return [...incoming.values()];
+  }
+  /** `added` collects the messages this adds. */
+  function accept(received: readonly RelayEvent[], added?: Set<string>) {
+    return admit(withDeletions(received), added);
+  }
+  /** Adds exactly `batch`, so a caller can check first that it fits. */
+  function admit(batch: readonly RelayEvent[], added?: Set<string>) {
+    if (closed) return false;
     retract(batch);
     const changed = new Set<string>();
+    const incoming = new Map(batch.map((event) => [event.id, event]));
     const owners = channelOwnership((id) => incoming.get(id) ?? events.get(id));
     let evicted = false;
     // Roots of this batch's replies, resolved before an eviction can drop
@@ -3926,6 +4001,7 @@ export function createUnread({
       const size = eventBytes(event);
       if (size > EVIDENCE_BYTES) {
         events.clear();
+        unedited.clear();
         verifiedRoots.clear();
         rootChannels.clear();
         indexed = false;
@@ -3951,9 +4027,11 @@ export function createUnread({
             pendingRoots.set(pending.id, found);
         }
         evictOldest(size);
+        evictions++;
         evicted = true;
       }
       events.set(event.id, event);
+      if (contentKind(event)) added?.add(event.id);
       const pendingRoot = pendingRoots.get(event.id);
       if (pendingRoot !== undefined) recordRoot(event, pendingRoot);
       bytes += size;
@@ -5322,15 +5400,19 @@ export function createUnread({
         const missing = [...ids].filter(
           (id) => !retained.has(id) && !events.has(id),
         );
+        if (missing.length) editPage?.abort();
         const repair = repairs;
         if (
-          (await readIdsInBatches(missing, contentKinds, true, accept)) &&
+          (await readIdsInBatches(missing, contentKinds, true, (found) =>
+            accept(found, unedited),
+          )) &&
           repair === repairs
         )
           retained = ids;
       }
     } finally {
       retaining = false;
+      void readEdits();
     }
   }
   async function resolvePreviewsForCarryover(
