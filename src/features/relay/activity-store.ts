@@ -826,6 +826,12 @@ export class ActivityStore {
     });
   }
 
+  /** List reads that succeeded. Unlike `healthVersion`, writes and failed reads
+   * leave it alone. */
+  get listReads() {
+    return this.readCounts.since + this.readCounts.fill;
+  }
+
   get sinceReadStarted() {
     return this.sinceStarted;
   }

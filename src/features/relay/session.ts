@@ -2309,6 +2309,30 @@ export function createRelaySession(
         connection: () => liveGeneration,
       })
     : unread.capability;
+  if (relayActivity && activityMode === "on") {
+    // Activity lists conversations from their messages, and a repair reads only
+    // the newest across many channels. Read what the relay's other unread DM,
+    // Solo and thread rows show; a thread also needs its root to open. Once per
+    // list read or repair, so other traffic asks for nothing.
+    let listed = "";
+    const retainListed = () => {
+      if (!relayActivity.isCarried || !relayActivity.isRefreshed) return;
+      const key = `${relayActivity.listReads}:${unread.repairs()}`;
+      if (key === listed) return;
+      listed = key;
+      void unread.retain(
+        [...relayActivity.snapshot().rows.values()].flatMap((row) =>
+          row.unread && row.kind !== "channel" && row.preview
+            ? [row.preview.id, ...(row.kind === "thread" ? [row.id] : [])].map(
+                (messageId) => ({ channelId: row.channelId, messageId }),
+              )
+            : [],
+        ),
+      );
+    };
+    relayActivity.subscribe(retainListed);
+    unread.subscribeEvidence(retainListed);
+  }
   /** Set once sidebar preferences exist, below. */
   let relayBinding: ReturnType<typeof bindRelayActivity> | undefined;
   let relayMuteInputs: readonly unknown[] = [];
