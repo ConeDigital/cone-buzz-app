@@ -19,7 +19,9 @@
 //                     file's string text after blocks and lines are applied
 //   lines.tsv         path<TAB>old<TAB>new[<TAB>count] — old/new as JSON
 //                     strings; old must occur exactly `count` (default 1) times;
-//                     @WORD@ in new is the word
+//                     @WORD@ in new is the word. @SCREENSHOTS@ is the list of
+//                     reviewed image paths for Vite's eager glob.
+//   screenshots.tsv   file<TAB>show or omit<TAB>sha256 — plugin previews
 //   keep.tsv          path<TAB>text<TAB>count<TAB>reason — a string (JSON)
 //                     whose `Buzz` is a runtime name, not a brand: it occurs
 //                     exactly `count` times in the file's string text and the
@@ -44,6 +46,7 @@
 // The replacements (whole files) are the shell driver's job: it hashes and
 // copies, this script never does.
 
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -371,6 +374,28 @@ function readTsv(name, columns) {
     });
 }
 
+// A caption can be rewritten, text in an upstream screenshot cannot.
+// Give Vite only the reviewed images. Its eager glob otherwise includes
+// even the files whose captions were removed from the gallery.
+function screenshotGlob() {
+  const dir = "src/bundled/screenshots";
+  const remaining = new Set(fs.readdirSync(dir).filter((file) => file.endsWith(".webp")));
+  const selected = [];
+  for (const [file, decision, sha] of readTsv("screenshots.tsv", 3)) {
+    if (!/^[a-z0-9._-]+\.webp$/.test(file) || !remaining.delete(file)) {
+      throw new Error(`screenshots.tsv: invalid, missing or duplicate screenshot ${file}`);
+    }
+    const asset = `${dir}/${file}`;
+    const digest = createHash("sha256").update(fs.readFileSync(asset)).digest("hex");
+    if (digest !== sha) throw new Error(`${asset}: changed screenshot, review it before updating screenshots.tsv`);
+    if (decision === "show") selected.push(`./screenshots/${file}`);
+    else if (decision !== "omit") throw new Error(`screenshots.tsv: expected show or omit for ${file}`);
+  }
+  if (remaining.size) throw new Error(`screenshots.tsv: unreviewed screenshot(s) ${[...remaining].join(", ")}`);
+  if (!selected.length) throw new Error("screenshots.tsv: no approved screenshots");
+  return JSON.stringify(selected);
+}
+
 function readKeeps() {
   const byPath = new Map();
   for (const [rel, textJson, count] of readTsv("keep.tsv", 4)) {
@@ -438,7 +463,8 @@ function applyAll(prefixOnly) {
     const [rel, oldJson, newJson, countStr] = cells;
     const want = countStr ? Number(countStr) : 1;
     const old = JSON.parse(oldJson);
-    const neu = JSON.parse(newJson).split("@WORD@").join(word);
+    const replacement = JSON.parse(newJson);
+    const neu = replacement === "@SCREENSHOTS@" ? screenshotGlob() : replacement.split("@WORD@").join(word);
     const file = path.join(ROOT, rel);
     if (rel.endsWith(".rs") && neu.includes('"#')) { failures.push(`${rel}: line replacement contains '"#', which ends a Rust r#"…"# raw string`); continue; }
     if (!fs.existsSync(file)) { failures.push(`${rel}: missing (lines.tsv)`); continue; }

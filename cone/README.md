@@ -21,14 +21,14 @@ tree still differs from the tag under `cone/` only.
 |------|------|
 | `UPSTREAM` | the pinned upstream tag: a stable `vX.Y.Z`, never a beta, a preview or an internal `desktop-v*` tag |
 | `build.env` | the build-time configuration (no secret): the default community, Builderlab set empty on purpose, the managed plugin policy's URL and signer (below) |
-| `build-env.sh` | refuses a repository-root `.env*`, clears every `BUZZ_*` the build reads or the shell exports, then loads `build.env`; the release and window `--config` deltas both platforms' builds write (`cone_release_delta`, `cone_window_delta`) |
+| `build-env.sh` | refuses a repository-root `.env*`, clears exported `BUZZ_*` and `VITE_BUZZ_*` values, then loads `build.env`; the release and window `--config` deltas both platforms' builds write (`cone_release_delta`, `cone_window_delta`) |
 | `tauri.cone.conf.json` | the Tauri config delta: name, identifier, icons, `Info.plist`, DMG layout and background |
 | `tauri.cone.windows.conf.json` | the Windows-only delta: the publisher (`Cone Digital AB`, confirmed by the owner; the one place it is set) and the setup and uninstaller icons (`icons/icon.ico`; NSIS's generic icon otherwise) |
 | `windows-build.sh` | the Windows x86_64 NSIS installer in two phases, `compile` and `bundle`, unsigned or (`--release`) signed (below) |
 | `windows-sign.lock`, `windows-sign.sh`, `windows-sign-test.sh` | the Authenticode signature (Azure Artifact Signing): the pinned dlib package and its SHA-256, the metadata, the `signCommand` delta, the token warm-up, the probe's signing; their test against mocks |
 | `windows-install-check.ps1`, `windows-signature-check.ps1` | what the installer lays down, checked on the runner (`-Signed`: every executable signed by the publisher and timestamped) |
 | `workflow-test.mjs` | which jobs of `cone-desktop.yml` run for which event and ref (the sign probe above all), the workflow's standing rules, and planted changes each failing a named check |
-| `Info.plist`, `icons/`, `make-assets.py` | the menu-bar name and the microphone usage string; the icons and DMG background, generated from `icons/source.png`; `icon.ico` (Windows only) is the mark full-bleed (`make-assets.py ico`) |
+| `Info.plist`, `icons/`, `make-assets.py` | the menu-bar name and the microphone and camera usage strings; the icons and DMG background, generated from `icons/source.png`; `icon.ico` (Windows only) is the mark full-bleed (`make-assets.py ico`) |
 | `cone.just` | `cone-desktop-build`, `cone-shallow-check`, `cone-build-env-check`, `cone-rebrand-check`, `cone-rebrand-test`, `cone-patches-test`, `cone-notarize-test`, `cone-updater-test`, `cone-upstream-test`, `cone-sign-test`, `cone-workflow-test` |
 | `rebrand.sh`, `rebrand/`, `rebrand-test.sh` | the in-app rebrand: the transform, its manifests and replacement pictures, its mutation test (below) |
 | `patches.sh`, `patches-test.sh`, `patches/` | the carried patches (below): each `<name>.patch`, its tests `<name>.test.sh` and what it adds `<name>.md`; the script's own test |
@@ -192,6 +192,7 @@ or embeds with `include_str!`. `node cone/rebrand/transform.mjs scope` lists it.
 | `keep.tsv` | text whose `Buzz` is a name another program reads (relay headers, the relay's NIP-11 name, the huddle marker, harness homes on disk, `TERM_PROGRAM`, the phone app's name): left alone, and its count must hold |
 | `lines.tsv` | exact text replacements (`@WORD@` in the new text is the word): the macOS About panel's name; the share card's mark and its "BUZZ AGENT"; the default accent `iris` (purple); the welcome screen in Cone's colours — the logo's purple-red-orange gradient, white lettering, white and peach marks, the onboarding cards' tint |
 | `replacements.tsv` | whole files from `rebrand/files/`, each pinned to the upstream file's SHA-256 (the wordmark, marks, the QR icon); `make-rebrand-assets.py` renders the PNGs |
+| `screenshots.tsv` | reviewed plugin WebP files and their SHA-256 digests. The `@SCREENSHOTS@` row in `lines.tsv` restricts Vite to the files marked `show`. The plugin gallery skips missing previews and keeps its caption order. |
 | `exceptions.tsv` | residue-scan hits that stay, each with a reason |
 
 The window title is not in `tauri.cone.conf.json`: `transform.mjs
@@ -200,8 +201,13 @@ platform with the title changed, as a `--config` delta per build.
 
 `just cone-rebrand-check` applies, scans for `Buzz`, `BUZZ`, `Block` and
 bees, builds the frontend, checks the bundle and restores; `just
-cone-rebrand-test` plants seventeen mutations, each of which must fail.
+cone-rebrand-test` plants mutations, each of which must fail.
 Both run on every pull request.
+
+For a new or changed WebP in `src/bundled/screenshots/`, check the image
+itself for upstream branding. Record the filename, `show` or `omit`, and the
+digest from `shasum -a 256` in `screenshots.tsv`. Keep literal plugin IDs
+and workspace paths. Omit previews that advertise another product.
 
 **When the check fails on an upstream update:** a count in `strings.tsv` —
 run `cone/rebrand.sh measure > /tmp/s && head -1 cone/rebrand/strings.tsv | cat - /tmp/s > cone/rebrand/strings.tsv`

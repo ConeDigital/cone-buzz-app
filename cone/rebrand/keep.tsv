@@ -19,10 +19,9 @@ src/bundled/claude-code/manifest.json	"Application Support/Buzz/"	2	the harness 
 src/bundled/claude-code/security.ts	"Application Support/Buzz/"	1	the harness home on disk, a compiled path
 src/bundled/codex/README.md	"Application Support/Buzz/"	1	the harness home on disk, a compiled path
 src/bundled/pi/launch.mjs	"\"Buzz\""	2	the harness home on disk (macOS and Windows), a compiled path
-src/bundled/pairing/MobileApp.tsx	"Get Buzz on your phone"	1	names the phone app people install, Block's Buzz, until Cone's (Slice 43)
-src/bundled/pairing/MobileApp.tsx	"Install Buzz on your phone"	1	names the phone app people install, Block's Buzz, until Cone's (Slice 43)
-src/bundled/pairing/MobileApp.tsx	"get Buzz from"	1	names the phone app people install, Block's Buzz, until Cone's (Slice 43)
-src/bundled/pairing/PairingSettings.tsx	"Open Buzz on your phone"	1	names the phone app people install, Block's Buzz, until Cone's (Slice 43)
-src/bundled/pairing/PairingSettings.tsx	"the Buzz mobile app"	1	names the phone app people install, Block's Buzz, until Cone's (Slice 43)
-src/bundled/pairing/PairingSettings.tsx	"with Buzz on your phone"	1	names the phone app people install, Block's Buzz, until Cone's (Slice 43)
-src/bundled/pairing/README.md	"Buzz on your phone"	2	names the phone app people install, Block's Buzz, until Cone's (Slice 43)
+src/features/pairing/MobileApp.tsx	"Get Buzz on your phone"	1	names the phone app people install, Block's Buzz, until Cone's (Slice 43)
+src/features/pairing/MobileApp.tsx	"Install Buzz on your phone"	1	names the phone app people install, Block's Buzz, until Cone's (Slice 43)
+src/features/pairing/MobileApp.tsx	"get Buzz from"	1	names the phone app people install, Block's Buzz, until Cone's (Slice 43)
+src/features/pairing/PairingSettings.tsx	"Open Buzz on your phone"	1	names the phone app people install, Block's Buzz, until Cone's (Slice 43)
+src/features/pairing/PairingSettings.tsx	"the Buzz mobile app"	1	names the phone app people install, Block's Buzz, until Cone's (Slice 43)
+src/features/pairing/PairingSettings.tsx	"with Buzz on your phone"	1	names the phone app people install, Block's Buzz, until Cone's (Slice 43)

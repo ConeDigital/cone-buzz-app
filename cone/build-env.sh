@@ -5,8 +5,9 @@
 # (its `rerun-if-env-changed` lines), the plugin manager's native build
 # (process values and repository-root .env.local), and vite.config.ts (process
 # values, then .env, .env.local, .env.<mode>, .env.<mode>.local). So the build
-# refuses any repository-root env file, clears every exported BUZZ_* variable
-# and every name those readers mention, and then loads cone/build.env.
+# refuses any repository-root env file and clears every exported BUZZ_* and
+# VITE_BUZZ_* variable before loading cone/build.env. Vite also exposes
+# VITE_BUZZ_* directly to import.meta.env without a vite.config.ts entry.
 # A leftover BUZZ_BUILDERLAB_URL would bring Block's sign-in back; a leftover
 # BUZZ_DEFAULT_COMMUNITY_URL would send a new install elsewhere.
 
@@ -30,7 +31,7 @@ cone_updater_pubkey() { # the updater's public key, as build.rs and Tauri take i
   tr -d '[:space:]' < cone/updater.pub
 }
 
-cone_build_env() { # refuse env files, clear every BUZZ_* variable, then load cone/build.env and cone/updater.pub
+cone_build_env() { # refuse env files, clear BUZZ_* and VITE_BUZZ_* variables, then load cone/build.env and cone/updater.pub
   local files vars v
   files="$(cone_env_files)"
   if [[ -n "$files" ]]; then
@@ -39,7 +40,7 @@ cone_build_env() { # refuse env files, clear every BUZZ_* variable, then load co
   fi
   vars="$(cone_build_vars)"
   [[ "$vars" == *BUZZ_BUILDERLAB_URL* ]] || { echo "cone_build_env: no BUZZ_BUILDERLAB_URL among the build's readers; refusing to guess" >&2; return 1; }
-  for v in $vars $(compgen -e | grep '^BUZZ_' || true); do unset "$v"; done
+  for v in $vars $(compgen -e | grep -E '^(VITE_)?BUZZ_' || true); do unset "$v" || return 1; done
   set -a
   # shellcheck source=cone/build.env
   . cone/build.env
