@@ -30,16 +30,17 @@ cone-shallow-check:
     echo "cone-shallow-check: ok ($(printf '%s\n' "$paths" | grep -c . || true) path(s) differ from $base, all Cone's)"
 
 # The build's configuration is exactly cone/build.env: with a leftover value
-# planted for every BUZZ_* name the build's readers mention (and one they do
-# not), cone_build_env leaves each name cone/build.env sets at that value —
+# planted for BUZZ_* inputs and direct Vite overrides, including unknown
+# names, cone_build_env leaves each name cone/build.env sets at that value —
 # empty included — and every other name unset; a repository-root env file
 # makes it refuse.
 cone-build-env-check:
     #!/usr/bin/env bash
     set -euo pipefail
     . cone/build-env.sh
-    planted=(BUZZ_CONE_PLANTED_UNKNOWN $(cone_build_vars))
+    planted=(BUZZ_CONE_PLANTED_UNKNOWN VITE_BUZZ_CONE_PLANTED_UNKNOWN VITE_BUZZ_RELAY_V1_UNREAD $(cone_build_vars))
     for v in "${planted[@]}"; do export "$v=leftover-$v"; done
+    export VITE_BUZZ_RELAY_V1_UNREAD=on
     cone_build_env
     bad=0
     for v in "${planted[@]}"; do
@@ -58,6 +59,11 @@ cone-build-env-check:
     mkdir -p "$scratch/repo/src-tauri" && cp -R cone vite.config.ts "$scratch/repo/" && cp src-tauri/build.rs "$scratch/repo/src-tauri/"
     if (cd "$scratch/repo" && : > .env.local && . cone/build-env.sh && cone_build_env) 2>/dev/null; then
       echo "cone-build-env-check: a repository-root .env.local did not stop cone_build_env" >&2; bad=1
+    fi
+    if [[ "$(uname -s)" == Darwin ]]; then
+      override="$(node -p 'require("./cone/tauri.cone.conf.json").bundle.macOS.infoPlist')"
+      camera="$(/usr/libexec/PlistBuddy -c 'Print :NSCameraUsageDescription' "src-tauri/$override")"
+      [[ "$camera" == "$(cat cone/rebrand/word) "* && "$camera" != *Buzz* ]] || { echo "cone-build-env-check: unbranded camera prompt" >&2; bad=1; }
     fi
     (( bad == 0 )) || exit 1
     echo "cone-build-env-check: ok (${#planted[@]} names planted, each as cone/build.env sets it, the updater key as cone/updater.pub holds it, or unset; an env file refused)"
@@ -118,7 +124,12 @@ cone-desktop-build target="aarch64-apple-darwin" version="2.0.0-local":
     bundle="target/$TARGET/release/bundle"
     if [[ "$APPLE_SIGNING_IDENTITY" != - ]]; then cone/sign-nested.sh "$bundle/macos/Cone.app"; fi
     plist="$bundle/macos/Cone.app/Contents/Info.plist"
-    for k in CFBundleName CFBundleDisplayName CFBundleIdentifier CFBundleShortVersionString NSMicrophoneUsageDescription; do
+    for k in NSCameraUsageDescription NSMicrophoneUsageDescription; do
+      expected="$(/usr/libexec/PlistBuddy -c "Print :$k" cone/Info.plist)"
+      actual="$(/usr/libexec/PlistBuddy -c "Print :$k" "$plist")"
+      [[ -n "$expected" && "$actual" == "$expected" ]] || { echo "cone-desktop-build: $k mismatch in the built app" >&2; exit 1; }
+    done
+    for k in CFBundleName CFBundleDisplayName CFBundleIdentifier CFBundleShortVersionString NSMicrophoneUsageDescription NSCameraUsageDescription; do
       printf '%s = %s\n' "$k" "$(/usr/libexec/PlistBuddy -c "Print :$k" "$plist" 2>/dev/null || echo '<absent>')"
     done
     ls -1 "$bundle/dmg/"

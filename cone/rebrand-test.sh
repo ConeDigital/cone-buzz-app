@@ -198,11 +198,42 @@ if [[ "$status" == 0 ]] && grep -qF "$bundle.app/Contents/Resources/bin/buzz" "$
    && grep -qF "context.package_info_mut().name = \"$word\".into();" "$tmp/src-tauri/src/lib.rs"; then
   echo "ok   bundle paths say $bundle.app, the About panel's name is $word"; pass=$((pass + 1))
 else echo "FAIL bundle paths or the About name after apply (exit $status): $(tail -3 <<<"$out")"; fail=$((fail + 1)); fi
+# Test Vite's output, including eager imports the gallery never displays.
+# Build just its entry in memory, without loading app configuration.
+if (cd "$tmp" && node --input-type=module <<'JS'
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { build } from "vite";
+const { output } = await build({
+  configFile: false, publicDir: false, logLevel: "error",
+  build: {
+    write: false, assetsInlineLimit: 0,
+    rolldownOptions: { input: "src/bundled/screenshots.ts", preserveEntrySignatures: "strict" },
+  },
+});
+const emitted = new Set(output.filter((asset) => asset.type === "asset")
+  .map(({ source }) => createHash("sha256").update(source).digest("hex")));
+for (const row of readFileSync("cone/rebrand/screenshots.tsv", "utf8").split("\n")) {
+  if (!row || row.startsWith("#")) continue;
+  const [file, decision, sha] = row.split("\t");
+  assert.equal(emitted.has(sha), decision === "show", file);
+}
+JS
+); then
+  echo "ok   only reviewed plugin screenshots reach Vite's output"; pass=$((pass + 1))
+else echo "FAIL plugin screenshot selection"; fail=$((fail + 1)); fi
 drop "$tmp"
 
 # 18. the bundle's name must stay one word: a path to it is written with it
 p18() { sed_i 's/"productName": "Cone"/"productName": "Cone AI"/' cone/tauri.cone.conf.json; }
 case_ "bundle name not one word" "productName" "is not a capitalised word" p18
+
+# A reviewed filename alone cannot admit changed pixels to the plugin gallery.
+p19() { cp src/bundled/screenshots/buzz.feedback.webp src/bundled/screenshots/buzz.inbox.webp; }
+case_ "a branded plugin preview replaces a reviewed one" "buzz.inbox.webp" "changed screenshot" p19
+p20() { cp src/bundled/screenshots/buzz.feedback.webp src/bundled/screenshots/new.webp; }
+case_ "a new plugin preview needs review" "new.webp" "unreviewed screenshot" p20
 
 echo "rebrand-test: $pass passed, $fail failed"
 (( fail == 0 ))

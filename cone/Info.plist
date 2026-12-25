@@ -6,6 +6,8 @@
     <string>Cone AI</string>
     <key>CFBundleName</key>
     <string>Cone AI</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Cone AI uses your camera for video you choose to record or share.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Cone AI uses your microphone for Huddles and voice notes you choose to send.</string>
 </dict>
