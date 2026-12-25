@@ -104,11 +104,11 @@ drop "$tmp"
 
 # 1. an extra "Buzz" string in a listed file: its count moves
 p1() { printf '\nexport const PLANTED_ONE = "Planted Buzz string";\n' >> src/app/Settings.tsx; }
-case_ "extra Buzz string in a listed file" src/app/Settings.tsx "in string text, strings.tsv says 2" p1
+case_ "extra Buzz string in a listed file" src/app/Settings.tsx "in string text, strings.tsv says 6" p1
 
 # 1b. the word right after an escape (`\n\nBuzz`, as in v1.0.19's marketplace snapshot) is a word
 p1b() { printf '\nexport const PLANTED_ONE_B = "Planted\\n\\nBuzz string";\n' >> src/app/Settings.tsx; }
-case_ "Buzz after an escape" src/app/Settings.tsx "in string text, strings.tsv says 2" p1b
+case_ "Buzz after an escape" src/app/Settings.tsx "in string text, strings.tsv says 6" p1b
 
 # 2. a "Block …" string in a listed file: the count is unchanged, the scan must see it
 p2() { printf '\nexport const PLANTED_TWO = "Block built this";\n' >> src/app/Settings.tsx; }

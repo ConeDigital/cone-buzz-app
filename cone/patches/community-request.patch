@@ -1,8 +1,8 @@
 diff --git a/crates/plugin-manager/src/automatic.rs b/crates/plugin-manager/src/automatic.rs
-index 4ad293438..eda2c33a9 100644
+index e5f3cd7bd..54d738c77 100644
 --- a/crates/plugin-manager/src/automatic.rs
 +++ b/crates/plugin-manager/src/automatic.rs
-@@ -626,6 +626,68 @@ mod tests {
+@@ -636,6 +636,68 @@ mod tests {
          ));
      }
  
@@ -399,18 +399,18 @@ index 000000000..81965934b
 +    }
 +}
 diff --git a/crates/plugin-manager/src/lib.rs b/crates/plugin-manager/src/lib.rs
-index 0e556782a..48b21f287 100644
+index 68083c3be..6ee273ad7 100644
 --- a/crates/plugin-manager/src/lib.rs
 +++ b/crates/plugin-manager/src/lib.rs
-@@ -16,6 +16,7 @@ use std::{
- 
- pub mod access;
+@@ -18,6 +18,7 @@ pub mod access;
  pub mod automatic;
+ mod credential_target;
+ pub use credential_target::{CredentialTarget, RegistryHold, Retire, Stale};
 +pub mod community;
  pub mod gateway;
  pub mod imports;
  pub mod managed;
-@@ -100,6 +101,10 @@ pub struct HostGrants {
+@@ -105,6 +106,10 @@ pub struct HostGrants {
      pub commands: Vec<HostCommand>,
      #[serde(default)]
      pub network_origins: Vec<String>,
@@ -421,19 +421,19 @@ index 0e556782a..48b21f287 100644
      /// Programs the plugin may start as long-lived processes. Unlike a command,
      /// a process takes stdin and the caller appends its own arguments.
      #[serde(default, skip_serializing_if = "Vec::is_empty")]
-@@ -588,6 +593,7 @@ impl Manifest {
-                     return Err("Invalid HTTPS origin declaration".into());
+@@ -602,6 +607,7 @@ impl Manifest {
                  }
              }
+             secret_slots::validate(host)?;
 +            community::validate_prefixes(&host.community_paths)?;
          }
          Ok(())
      }
 diff --git a/src-tauri/build.rs b/src-tauri/build.rs
-index 141fe5847..35888b9d6 100644
+index 9ff809565..a5974da67 100644
 --- a/src-tauri/build.rs
 +++ b/src-tauri/build.rs
-@@ -244,6 +244,7 @@ fn main() {
+@@ -255,6 +255,7 @@ fn main() {
              "plugin_host_run_command",
              "plugin_host_call_context",
              "plugin_host_request",
@@ -442,10 +442,10 @@ index 141fe5847..35888b9d6 100644
              "plugin_host_post_bytes",
              "plugin_host_read_page",
 diff --git a/src-tauri/capabilities/default.json b/src-tauri/capabilities/default.json
-index da94992ec..28e2d34a6 100644
+index c71471e6e..6a2e11b44 100644
 --- a/src-tauri/capabilities/default.json
 +++ b/src-tauri/capabilities/default.json
-@@ -153,6 +153,7 @@
+@@ -160,6 +160,7 @@
      "allow-plugin-host-run-command",
      "allow-plugin-host-call-context",
      "allow-plugin-host-request",
@@ -454,11 +454,11 @@ index da94992ec..28e2d34a6 100644
      "allow-plugin-host-post-bytes",
      "allow-plugin-host-read-page",
 diff --git a/src-tauri/src/browser_permissions_tests.rs b/src-tauri/src/browser_permissions_tests.rs
-index 5d8e08917..fa2876c1a 100644
+index 426848e8e..067410e46 100644
 --- a/src-tauri/src/browser_permissions_tests.rs
 +++ b/src-tauri/src/browser_permissions_tests.rs
-@@ -180,6 +180,7 @@ fn native_command_permissions_isolate_webviews() {
-         "plugin_recover",
+@@ -196,6 +196,7 @@ fn native_command_permissions_isolate_webviews() {
+         "plugin_host_secret_reset",
          "plugin_host_run_command",
          "plugin_host_request",
 +        "plugin_host_community_request",
@@ -466,23 +466,23 @@ index 5d8e08917..fa2876c1a 100644
          "plugin_host_upload",
          "plugin_host_process_spawn",
 diff --git a/src-tauri/src/host_request.rs b/src-tauri/src/host_request.rs
-index 5d2b332b0..a4fe8615b 100644
+index a4030033a..202fb7e80 100644
 --- a/src-tauri/src/host_request.rs
 +++ b/src-tauri/src/host_request.rs
-@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
- use sha2::{Digest, Sha256};
+@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
  use std::sync::{Mutex, OnceLock};
  
+ mod credential;
 +pub(crate) mod community;
  mod public_image;
  mod public_page;
- 
+ mod scrub;
 diff --git a/src-tauri/src/host_request/community.rs b/src-tauri/src/host_request/community.rs
 new file mode 100644
-index 000000000..999ee6c41
+index 000000000..9161fa818
 --- /dev/null
 +++ b/src-tauri/src/host_request/community.rs
-@@ -0,0 +1,383 @@
+@@ -0,0 +1,399 @@
 +//! `ctx.host.communityRequest`: an HTTPS request from a plugin to the host of
 +//! the community the person has selected, under a path prefix its manifest
 +//! declares in `host.communityPaths`, signed here with NIP-98 as the signed-in
@@ -582,6 +582,7 @@ index 000000000..999ee6c41
 +        headers: request.headers.clone(),
 +        body: request.body.clone(),
 +        timeout_ms: request.timeout_ms,
++        secret_slot: None,
 +    })
 +}
 +
@@ -763,6 +764,21 @@ index 000000000..999ee6c41
 +        assert!(prepare(&origin(), &granted(), &large).is_err());
 +    }
 +
++    /// A saved credential belongs to a regular host request. A community
++    /// request uses the signed-in person's identity and cannot name a slot.
++    #[test]
++    fn community_requests_reject_saved_credential_slots() {
++        let mut wire = serde_json::json!({ "path": "/views/v1/profile" });
++        let input: CommunityRequest = serde_json::from_value(wire.clone()).unwrap();
++        assert!(prepare(&origin(), &granted(), &input).is_ok());
++
++        wire["secretSlot"] = serde_json::json!("api");
++        assert!(
++            serde_json::from_value::<CommunityRequest>(wire).is_err(),
++            "a community request must reject a saved credential slot"
++        );
++    }
++
 +    /// Guards the event the service verifies: kind 27235, `u` exactly as
 +    /// sent, `method`, `payload` only with a body, signed by the person's key.
 +    #[tokio::test]
@@ -867,10 +883,10 @@ index 000000000..999ee6c41
 +    }
 +}
 diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
-index e23e6d9f7..e9103efe6 100644
+index e9873f2fb..be16e3218 100644
 --- a/src-tauri/src/lib.rs
 +++ b/src-tauri/src/lib.rs
-@@ -917,6 +917,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
+@@ -994,6 +994,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
          plugin_host_run_command,
          plugin_host_call_context,
          plugin_host_request,
@@ -879,10 +895,10 @@ index e23e6d9f7..e9103efe6 100644
          plugin_host_post_bytes,
          plugin_host_read_page,
 diff --git a/src/app/PluginAccessReview.test.tsx b/src/app/PluginAccessReview.test.tsx
-index d7ff22e62..7a3e4e9cd 100644
+index 593851773..e447e15fa 100644
 --- a/src/app/PluginAccessReview.test.tsx
 +++ b/src/app/PluginAccessReview.test.tsx
-@@ -352,6 +352,40 @@ it.each([
+@@ -395,6 +395,40 @@ it.each([
      ).toBeVisible();
    },
  );
@@ -924,13 +940,13 @@ index d7ff22e62..7a3e4e9cd 100644
    ...manifest(false),
    host: { webhookGateway: granted },
 diff --git a/src/app/PluginAccessReview.tsx b/src/app/PluginAccessReview.tsx
-index 7d684715f..aff2dbfe8 100644
+index f0cc666a2..a20025cc6 100644
 --- a/src/app/PluginAccessReview.tsx
 +++ b/src/app/PluginAccessReview.tsx
-@@ -166,6 +166,23 @@ function hostDeclarations(
-       icon: GlobeIcon,
-       details: <code className={styles.sourcePath}>{origin}</code>,
-     })),
+@@ -386,6 +386,23 @@ function hostDeclarations(
+         ),
+       };
+     }),
 +    ...(manifest.host?.communityPaths ?? []).map((prefix) => ({
 +      key: `community:${prefix}`,
 +      signature: `Community path: ${prefix} · the selected community's host · signed as you`,
@@ -952,10 +968,10 @@ index 7d684715f..aff2dbfe8 100644
        ? [
            {
 diff --git a/src/bundled/community-marketplace/community.test.tsx b/src/bundled/community-marketplace/community.test.tsx
-index 60b331357..06e656bd4 100644
+index 5bfd9b658..fcbac16d9 100644
 --- a/src/bundled/community-marketplace/community.test.tsx
 +++ b/src/bundled/community-marketplace/community.test.tsx
-@@ -283,6 +283,10 @@ describe("communityListing", () => {
+@@ -287,6 +287,10 @@ describe("communityListing", () => {
          "Create, list and delete your webhooks in a community",
        ],
        [{ agentExecution: ["codex"] }, "Run codex agents on another host"],
@@ -967,20 +983,20 @@ index 60b331357..06e656bd4 100644
        [
          {
 diff --git a/src/bundled/community-marketplace/community.ts b/src/bundled/community-marketplace/community.ts
-index dde4e5705..a7628d128 100644
+index 4d1caa378..d1692cdf7 100644
 --- a/src/bundled/community-marketplace/community.ts
 +++ b/src/bundled/community-marketplace/community.ts
-@@ -267,6 +267,7 @@ const KNOWN_GRANTS = new Set([
-   "publicPages",
+@@ -269,6 +269,7 @@ const KNOWN_GRANTS = new Set([
    "deviceSettingWrites",
+   "agentInstructionReads",
    "webhookGateway",
 +  "communityPaths",
  ]);
  // Author-written text ends up in markdown the page renders, so only plain name characters survive.
  const plain = (value: string) =>
-@@ -315,6 +316,9 @@ function hostOf(raw: unknown): Listing["host"] | null {
-     ...(host.webhookGateway
-       ? ["Create, list and delete your webhooks in a community"]
+@@ -323,6 +324,9 @@ function hostOf(raw: unknown): Listing["host"] | null {
+     ...(host.agentInstructionReads
+       ? ["Read your agents' instructions and memory"]
        : []),
 +    ...names(host.communityPaths).map(
 +      (prefix) => `Ask your community at ${prefix}, as you`,
@@ -989,10 +1005,10 @@ index dde4e5705..a7628d128 100644
        .filter((key) => !KNOWN_GRANTS.has(key) && declared(host[key]))
        .map((key) => `Unrecognized access: ${plain(key)}`),
 diff --git a/src/features/host/service.test.ts b/src/features/host/service.test.ts
-index a6643a844..614d5e611 100644
+index d76c3fd46..68a69d4e3 100644
 --- a/src/features/host/service.test.ts
 +++ b/src/features/host/service.test.ts
-@@ -237,6 +237,104 @@ it("routes HTTPS requests with plugin identity and rejects browser requests", as
+@@ -256,6 +256,104 @@ it("routes HTTPS requests with plugin identity and rejects browser requests", as
    await expect(plugin.host.request(request)).rejects.toThrow(/desktop plugin/);
  });
  
@@ -1098,13 +1114,13 @@ index a6643a844..614d5e611 100644
    "normalizes native %s string failures and preserves existing Errors",
    async (operation) => {
 diff --git a/src/features/host/service.ts b/src/features/host/service.ts
-index 1130081cb..78c2d1913 100644
+index 8d6ee90c5..602e7a6cb 100644
 --- a/src/features/host/service.ts
 +++ b/src/features/host/service.ts
-@@ -90,6 +90,24 @@ export type HostByteUpload = Readonly<{
-   /** At most 16 text fields, safe names, each value at most 8192 UTF-8 bytes. */
-   fields?: Readonly<Record<string, string>>;
+@@ -134,6 +134,24 @@ export type HostSecretEntryButtonOptions = Readonly<{
+   onResult(result: HostSecretEntryResult): void;
  }>;
+ export type { SecretStatus };
 +/** A request to the selected community's own host, at a path under a prefix
 + * the manifest declares in `host.communityPaths`. Desktop only. */
 +export type HostCommunityRequest = Readonly<{
@@ -1126,10 +1142,10 @@ index 1130081cb..78c2d1913 100644
  export type HostResponse = Readonly<{
    status: number;
    headers: Readonly<Record<string, string>>;
-@@ -407,6 +425,12 @@ export interface Host {
-     signal: AbortSignal,
-   ) => Promise<readonly HostRepositoryFolder[]>;
+@@ -579,6 +597,12 @@ export interface Host {
    request(input: HostRequest): Promise<HostResponse>;
+   /** Saved credentials for the slots in `host.secrets`. Desktop only. */
+   secrets?: HostSecrets;
 +  /** Sends `input` to the host of the community the person has selected,
 +   * signed natively with their key (NIP-98, `Authorization: Nostr …`), for
 +   * a plugin whose manifest declares the path's prefix in
@@ -1139,8 +1155,8 @@ index 1130081cb..78c2d1913 100644
    /** POST-only, desktop and compatible native host required. A repeated call
     * authority rejects with unknown outcome, never resubmits or caches success.
     * Blocks IPC-fallback resends only, not fresh calls or upstream retries.
-@@ -1142,6 +1166,41 @@ export class HostService extends Service implements Host, HostFileWrites {
-     }).catch(rethrow);
+@@ -1510,6 +1534,41 @@ export class HostService extends Service implements Host, HostFileWrites {
+     return response;
    }
  
 +  async communityRequest({
@@ -1182,13 +1198,13 @@ index 1130081cb..78c2d1913 100644
      input: HostRequest,
      { callId, isEligible }: HostRequestOnceOptions,
 diff --git a/src/plugins/api.ts b/src/plugins/api.ts
-index 36cc40132..f4755ea2e 100644
+index 6a078422a..815ed643c 100644
 --- a/src/plugins/api.ts
 +++ b/src/plugins/api.ts
-@@ -47,6 +47,10 @@ export type PluginManifest = Readonly<{
-       }>;
+@@ -73,6 +73,10 @@ export type PluginManifest = Readonly<{
+        * method- or path-override headers can't be declared. */
+       requestHeaders?: readonly string[];
      }>[];
-     networkOrigins?: readonly string[];
 +    /** Path prefixes on the selected community's own host that
 +     * `host.communityRequest` may reach, signed as the signed-in person: at
 +     * most 4, each under `/views/` and ending in `/`. Desktop only. */
