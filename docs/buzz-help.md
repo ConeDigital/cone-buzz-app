@@ -959,6 +959,10 @@ the overview over your current view. To share a listing, select the **Copy link*
 icon beside the close button. For Core plugins, the link opens the details
 sheet even when the plugin is off. Opening a link never enables a plugin.
 Choose **Install** to review permissions. Nothing installs until you confirm.
+A Git install link's review shows the repository and commit, and leaves
+**Enable plugin** off, so the plugin doesn't run until you turn it on.
+For `https://github.com` repositories, select the commit to view its files on
+GitHub.
 The confirmation shows setup steps when available. Choose **Close** or
 **View plugin details**. To revisit setup, choose **Review setup steps**
 from the plugin’s actions menu.
@@ -980,6 +984,8 @@ confirm the update to save the new source; no reinstall is needed. An agent's
 review says whether it pins the plugin to the commit or follows the branch. A
 request that follows the branch installs only while the branch is still at the
 reviewed commit, and it can unpin a pinned plugin, also with unchanged code.
+A Git install link contacts its repository only after you choose
+**Review plugin**.
 
 On desktop, the **Installed** tab shows the update count. Plugins with updates
 come first under **Added by you**. **Core** lists
