@@ -1,3 +1,4 @@
+import { writeView } from "../../shared/view-state";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { ActivityApiHost } from "./activity-api";
 import { RelayReadTooLarge } from "./errors";
@@ -4027,6 +4028,7 @@ function hiddenDmSession(initialHidden: readonly string[]) {
   let previewAuthor = peer.pubkey;
   let previewAt = 1796742805;
   let visibilityAt = 100;
+  let visibilityFails = false;
   let relayKey!: ReturnType<typeof keypair>;
   let nextReadGate: Promise<void> | undefined;
   const reads: string[] = [];
@@ -4075,7 +4077,8 @@ function hiddenDmSession(initialHidden: readonly string[]) {
       },
     },
     query: async (filters) => {
-      if (filters.some((f) => f.kinds?.includes(DM_VISIBILITY_KIND)))
+      if (filters.some((f) => f.kinds?.includes(DM_VISIBILITY_KIND))) {
+        if (visibilityFails) throw new Error("Visibility unavailable");
         return [
           signed(relayKey, {
             kind: DM_VISIBILITY_KIND,
@@ -4088,6 +4091,7 @@ function hiddenDmSession(initialHidden: readonly string[]) {
             content: "",
           }),
         ];
+      }
       return [];
     },
   });
@@ -4102,6 +4106,9 @@ function hiddenDmSession(initialHidden: readonly string[]) {
     writes,
     setHidden(next: readonly string[]) {
       hidden = next;
+    },
+    failVisibility(fails: boolean) {
+      visibilityFails = fails;
     },
     setMentions(count: number) {
       mentionTotal = count;
@@ -4128,6 +4135,10 @@ it("hiding an unread DM triggers a since read that drops totals.dm without focus
   await vi.advanceTimersByTimeAsync(0);
   expect(h.session.relayActivity?.snapshot().status).toBe("ready");
   expect(h.session.relayActivity?.snapshot().totals?.dm).toBe(1);
+  // Only the DM's row is left to light the Dock.
+  await h.session.unread.enterChannel(CHANNEL);
+  const dot = dock(h);
+  expect(dot()).toBe(true);
   const readsBefore = h.reads.length;
 
   // Refreshing visibility with an unchanged hidden set starts no list read.
@@ -4140,6 +4151,7 @@ it("hiding an unread DM triggers a since read that drops totals.dm without focus
   await h.session.channelLifecycle.refreshVisibility();
   await vi.advanceTimersByTimeAsync(0);
   expect(h.session.relayActivity?.snapshot().totals?.dm).toBe(0);
+  expect(dot()).toBe(false);
   expect(h.reads).toHaveLength(readsBefore + 1);
   expect(
     h.session.relayActivity?.snapshot().rows.get(`dm:${DM_UUID}`)?.unread,
@@ -4158,6 +4170,18 @@ it("a new message resurfacing a hidden unread DM triggers a since read that rest
   await vi.advanceTimersByTimeAsync(0);
   expect(h.session.relayActivity?.snapshot().status).toBe("ready");
   const readsBefore = h.reads.length;
+
+  // The Dock leaves the hidden DM out before its visibility loads, and when
+  // that fails.
+  await h.session.unread.enterChannel(CHANNEL);
+  const dot = dock(h);
+  expect(h.session.channelLifecycle.snapshot().status).toBe("idle");
+  expect(dot()).toBe(false);
+  h.failVisibility(true);
+  await h.session.channelLifecycle.refreshVisibility();
+  expect(h.session.channelLifecycle.snapshot().status).toBe("error");
+  expect(dot()).toBe(false);
+  h.failVisibility(false);
 
   // The first ready visibility snapshot with an already-hidden DM sets the
   // baseline without starting an extra list read.
@@ -4187,7 +4211,69 @@ it("a new message resurfacing a hidden unread DM triggers a since read that rest
     unread: true,
     preview: { id: incoming.id },
   });
+  expect(dot()).toBe(true);
 });
+
+it.each(["dm", "thread"] as const)(
+  "keeps the Dock dot off for a hidden DM with its %s row unread before visibility loads, until something new",
+  async (kind) => {
+    const session = (counted: number) => {
+      const peer = keypair();
+      const viewer = keypair();
+      const mention = ["p", viewer.pubkey];
+      const root = message(viewer, DM_UUID, "root", 11);
+      const inThread = ["e", root.id, "", "reply"];
+      const reply = message(peer, DM_UUID, "reply", 12, [inThread, mention]);
+      const top = message(peer, DM_UUID, "top", 13, [mention]);
+      const list = {
+        ...saved(false),
+        rows: [
+          conversationRow(DM_UUID, {
+            kind: "dm",
+            unread: kind === "dm",
+            preview: top.id,
+          }),
+          threadRow(root.id, DM_UUID, {
+            unread: kind === "thread",
+            preview: reply.id,
+          }),
+        ],
+        totals: totals({ [kind]: counted }),
+        mentions: [reply.id, top.id],
+      };
+      const h = setup(memoryStorage(list, CARRIED_FLAGS), "1", peer, viewer, {
+        query: () => Promise.reject(new Error("Unavailable")),
+      });
+      h.receive([
+        roster(h.relayKey, DM_UUID, [viewer.pubkey, peer.pubkey], 10),
+        metadata(h.relayKey, DM_UUID, "dm", 10, [["t", "dm"]]),
+      ]);
+      h.receive([root, reply, top]);
+      expect(needsYou(h.session.unread.rowInbox(), DM_UUID).waiting).toBe(true);
+      return { ...h, inThread };
+    };
+    // The relay counts a visible DM's unread, and leaves a hidden one's out.
+    expect(dock(session(1))()).toBe(true);
+    const h = session(0);
+    const dot = dock(h);
+    expect(h.session.channelLifecycle.snapshot().status).toBe("idle");
+    expect(dot()).toBe(false);
+    await h.session.channelLifecycle.refreshVisibility();
+    expect(h.session.channelLifecycle.snapshot().status).toBe("error");
+    expect(dot()).toBe(false);
+
+    // The other row turning unread is counted, though the first still is not.
+    const tags = kind === "dm" ? [h.inThread] : [];
+    h.receive([message(h.peer, DM_UUID, "new", 20, tags)], {
+      phase: "live",
+      channelId: DM_UUID,
+    });
+    expect(h.session.relayActivity?.snapshot().totals).toMatchObject(
+      kind === "dm" ? { dm: 0, thread: 1 } : { dm: 1, thread: 0 },
+    );
+    expect(dot()).toBe(true);
+  },
+);
 
 it("folds hidden-DM visibility changes during interruption and reconnect wait into the jittered catch-up", async () => {
   vi.useFakeTimers();
@@ -4506,8 +4592,12 @@ it("a relayed broadcast can reveal an unlisted thread in an unread channel", asy
   ).toBe(true);
 });
 
-/** What the Dock and the community switcher show for the session. */
-function dock(h: ReturnType<typeof setup>) {
+/** What the community switcher shows for the session, or with `sidebarRows`
+ * the Dock dot. */
+function switcher(
+  h: Pick<ReturnType<typeof setup>, "session" | "viewer">,
+  options?: Parameters<typeof observeCommunityUnread>[5],
+) {
   let value: CommunityUnread | undefined;
   onTestFinished(
     observeCommunityUnread(
@@ -4517,15 +4607,21 @@ function dock(h: ReturnType<typeof setup>) {
       (next) => {
         value = next;
       },
+      undefined,
+      options,
     ),
   );
   return () => value;
 }
+const dock = (h: Parameters<typeof switcher>[0]) => {
+  const shown = switcher(h, { sidebarRows: true });
+  return () => shown()?.unread;
+};
 const rowShown = (h: ReturnType<typeof setup>) =>
   rowUnread(h.snapshot(), false, false) ||
   needsYou(h.session.unread.rowInbox(), CHANNEL).waiting;
 
-it("opening a channel quiets its row and the Dock for a thread not loaded here, across a restart, until a new reply", async () => {
+it("opening a channel quiets its row and the community badge for a thread not loaded here, across a restart, until a new reply", async () => {
   const root = hex("d");
   const list = (preview: string, marker = "100.5") => ({
     v: 2,
@@ -4539,7 +4635,7 @@ it("opening a channel quiets its row and the Dock for a thread not loaded here, 
     mentions: [preview],
   });
   const h = setup(memoryStorage(list(hex("b")), CARRIED_FLAGS));
-  const badge = dock(h);
+  const badge = switcher(h);
   const thread = () =>
     h.session.unread.snapshot({
       kind: "thread",
@@ -4590,14 +4686,76 @@ it("opening a channel quiets its row and the Dock for a thread not loaded here, 
     );
   const again = restart(hex("b"));
   await vi.waitFor(() => expect(rowShown(again)).toBe(false));
-  expect(dock(again)()).toEqual({ unread: false, attention: 0 });
+  expect(switcher(again)()).toEqual({ unread: false, attention: 0 });
 
   const replied = restart(hex("c"));
-  const replyBadge = dock(replied);
+  const replyBadge = switcher(replied);
   await vi.waitFor(() =>
     expect(replyBadge()).toEqual({ unread: true, attention: 1 }),
   );
   expect(rowShown(replied)).toBe(true);
+});
+
+it("keeps the Dock dot off for relay threads and mentions no sidebar row shows", async () => {
+  const list = (unread: boolean) => ({
+    ...saved(unread),
+    rows: [
+      conversationRow(CHANNEL, { unread, preview: hex("a") }),
+      threadRow(hex("d"), CHANNEL),
+    ],
+    totals: totals({ channel: Number(unread), thread: 1, mention: 1 }),
+    mentions: [hex("c")],
+  });
+  const h = setup(memoryStorage(list(false), CARRIED_FLAGS));
+  expect(switcher(h)()).toEqual({ unread: true, attention: 2 });
+  expect(rowShown(h)).toBe(false);
+  expect(dock(h)()).toBe(false);
+
+  const bold = setup(memoryStorage(list(true), CARRIED_FLAGS));
+  expect(rowShown(bold)).toBe(true);
+  const dot = dock(bold);
+  expect(dot()).toBe(true);
+  await bold.session.unread.enterChannel(CHANNEL);
+  expect(dot()).toBe(false);
+});
+
+it("lights the Dock dot for a followed thread's reply in a read channel", async () => {
+  const peer = keypair();
+  const root = message(peer, CHANNEL, "root", 11);
+  const reply = message(peer, CHANNEL, "reply", 12, [
+    ["e", root.id, "", "reply"],
+  ]);
+  const list = {
+    ...saved(false),
+    rows: [
+      conversationRow(CHANNEL, { unread: false, preview: reply.id }),
+      threadRow(root.id, CHANNEL, { preview: reply.id }),
+    ],
+    totals: totals({ thread: 1 }),
+  };
+  const h = setup(memoryStorage(list, CARRIED_FLAGS), "1", peer);
+  h.receive([root, reply]);
+  const dot = dock(h);
+  expect(rowShown(h)).toBe(false);
+  expect(dot()).toBe(false);
+  await h.session.unread.follow(CHANNEL, root.id, true);
+  expect(rowUnread(h.snapshot(), false, false)).toBe(false);
+  expect(rowShown(h)).toBe(true);
+  expect(dot()).toBe(true);
+  await h.session.unread.enterChannel(CHANNEL);
+  expect(dot()).toBe(false);
+});
+
+it("lights the Dock dot for a channel the relay unmuted while preferences still mute it", async () => {
+  vi.useFakeTimers();
+  const h = setup(undefined, "1", undefined, undefined, {}, [CHANNEL]);
+  const dot = dock(h);
+  await h.session.sidebarPreferences.ensure();
+  expect(dot()).toBe(false);
+  h.relay.read({ rows: [], totals: null, marker: "100.6" });
+  await h.session.unread.ensure();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(dot()).toBe(true);
 });
 
 it("a Solo reply delivered after a visit lights the row though its clock runs behind", async () => {
@@ -4622,7 +4780,7 @@ it("a Solo reply delivered after a visit lights the row though its clock runs be
     ]),
     first,
   ]);
-  const badge = dock(h);
+  const badge = switcher(h);
   await vi.waitFor(() => expect(badge()?.attention).toBe(1));
   await h.session.unread.enterChannel(CHANNEL);
   h.session.unread.leaveChannel(CHANNEL);
@@ -4632,7 +4790,7 @@ it("a Solo reply delivered after a visit lights the row though its clock runs be
   expect(needsYou(h.session.unread.rowInbox(), CHANNEL).count).toBe(1);
 });
 
-it("opening a channel quiets a mention in its row and the Dock, and leaves it unread in Activity until marked unread", async () => {
+it("opening a channel quiets a mention in its row and the community badge, and leaves it unread in Activity until marked unread", async () => {
   const peer = keypair();
   const viewer = keypair();
   const mention = message(peer, CHANNEL, "Look", 100, [["p", viewer.pubkey]]);
@@ -4647,7 +4805,7 @@ it("opening a channel quiets a mention in its row and the Dock, and leaves it un
   const h = setup(memoryStorage(undefined, CARRIED_FLAGS), "1", peer, viewer, {
     activityApi: relay.host,
   });
-  const badge = dock(h);
+  const badge = switcher(h);
   const older = message(peer, CHANNEL, "Earlier", 99);
   h.receive([older, mention]);
   await vi.waitFor(() =>
@@ -4790,7 +4948,7 @@ it("opening a muted channel quiets a mention not loaded here, also after leaving
       CARRIED_FLAGS,
     ),
   );
-  const badge = dock(h);
+  const badge = switcher(h);
   expect(badge()?.attention).toBe(1);
   await h.session.unread.enterChannel(CHANNEL);
   expect(badge()?.attention).toBe(0);
@@ -4811,4 +4969,34 @@ it("a reply that arrives while Buzz is in the background lights a seen row again
   h.receive([reply("Second", 102)]);
   expect(needsYou(h.session.unread.rowInbox(), CHANNEL).count).toBe(1);
   expect(needsYou(h.session.unread.inbox(), CHANNEL).count).toBe(2);
+});
+
+it("follows saved local Close and reopen for an unread DM missing from the relay list", () => {
+  const h = setup(memoryStorage(saved(false), CARRIED_FLAGS));
+  h.receive([
+    roster(h.relayKey, DM_UUID, [h.viewer.pubkey, h.peer.pubkey], 10),
+    metadata(h.relayKey, DM_UUID, "dm", 10, [["t", "dm"]]),
+  ]);
+  h.receive([message(h.peer, DM_UUID, "hello", 12)]);
+  const values = new Map<string, string>();
+  vi.stubGlobal("window", new EventTarget());
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+  });
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  const dot = dock(h);
+  const badge = switcher(h);
+  expect(dot()).toBe(true);
+  const close = [{ id: DM_UUID }];
+  writeView("another-viewer", "hidden-dms", close);
+  expect(dot()).toBe(true);
+  writeView(h.session.scope, "hidden-dms", close);
+  expect(dot()).toBe(false);
+  expect(dock(h)()).toBe(false);
+  expect(badge()?.unread).toBe(false);
+  writeView(h.session.scope, "hidden-dms", []);
+  expect(dot()).toBe(true);
 });

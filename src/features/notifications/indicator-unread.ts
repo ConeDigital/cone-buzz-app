@@ -141,7 +141,7 @@ export function bindUnreadIndicator(
         communityOrigin,
         (state) => publish(!!state?.unread),
         gates,
-        { excludeMuted: true },
+        { sidebarRows: true },
       ),
       projectActivity
         ? observeCommunityActivity(
